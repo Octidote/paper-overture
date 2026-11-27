@@ -42,8 +42,9 @@ func _check_chapter() -> void:
 		quit(1)
 		return
 	_check(run.position == Run.START and run.stop == 0 and not run.recruited and stage.model.monsters.is_empty(), "The player starts inside the gate with the traveler")
+	_click_at(Vector2(610, 380))
 	_key(KEY_ENTER)
-	_check(run.state == Run.State.STREET, "Interaction requires being close to the venue")
+	_check(run.state == Run.State.STREET, "Neither mouse nor keyboard can start from outside the venue")
 	await _frame("starting-street")
 	stage.preferences.keys[4] = KEY_J
 	stage.preferences.keys[5] = KEY_F
@@ -52,25 +53,37 @@ func _check_chapter() -> void:
 	var restored := ConfigFile.new()
 	_check(restored.load(stage.progress_path) == OK and restored.get_value("story", "cleared_chapters") == [1, 2, 3], "Persist the new completion with the old ones")
 	await _frame("result")
-	_click(_result_button("重玩第三关"))
+	_click(_find_button(stage.cover_copy, "重玩第三关"))
 	run = stage.rehearsal
 	_check(not run.recruited and run.lanterns == 0 and run.picks.is_empty(), "Replay resets the gathering and arrangement")
 	var pipa := await _play_arrangement([0, 0, 0], false)
 	_check(mixed != pipa and mixed.size() == 14 and pipa.size() == 14, "Both performances work and sound different")
-	_click(_result_button("返回主菜单"))
+	_click(_find_button(stage.cover_copy, "返回主菜单"))
 	_check(stage.rehearsal == null and stage.arena.rehearsal == null and stage.model.state == Model.State.READY, "Result returns to the normal title")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(stage.progress_path))
 	if failures == 0:
-		print("PASS chapter three: direct selection, prior saves, following, two arrangements, retry, pause and finale. Driver: ", AudioServer.get_driver_name())
+		print("PASS chapter three: left-click venues and chart, isolated controls, keyboard, two arrangements, pause and finale. Driver: ", AudioServer.get_driver_name())
 	quit(1 if failures else 0)
 
 func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i]:
 	_walk_to(Run.VENUES[0])
 	if check_inputs:
-		_check(stage.rehearsal_action.visible, "The mouse interaction is visible within range")
-		_click(stage.rehearsal_action)
+		_check(stage.lesson_instruction.text == "左键开始演奏", "The venue explains direct left-click interaction")
+		var muted_before := stage.muted
+		_click(stage.sound_button)
+		_check(run.state == Run.State.STREET and stage.muted != muted_before, "The sound control does not start the phrase")
+		_click(stage.sound_button)
+		_click(_find_button(stage.hud, "暂停"))
+		_click_at(Vector2(227, 340))
+		_check(run.state == Run.State.STREET and stage.paused, "Pause consumes clicks rather than starting the venue")
+		_click(_find_button(stage.cover_copy, "继续"))
+		_click(stage.lesson_sign)
+		var start_clock := run.clock
+		_click(stage.rehearsal_panel)
+		_check(run.state == Run.State.DEMO and run.clock == start_clock and run.picks.is_empty(), "Left-click starts the demo once without filling a note")
 	else:
 		_key(KEY_ENTER)
+		_check(run.state == Run.State.DEMO, "Enter still starts the demo")
 	_wait_for(Run.State.RESPONSE, 640)
 	if check_inputs:
 		_key(KEY_J)
@@ -78,43 +91,62 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 		stage._lose_focus()
 		var before := run.clock
 		stage._process(0.16)
-		_key(KEY_J)
+		_click_at(Vector2(227, 340))
 		_check(stage.paused and run.clock == before and run.picks.is_empty(), "Focus loss freezes the musical clock and input")
 		_key(KEY_ESCAPE)
 		_check(not stage.paused, "Esc resumes the same phrase")
 		_until(3.0 * Model.BEAT - 0.16)
-		_key(KEY_J)
-		_check(run.picks.is_empty() and run.message == "等空拍铜珠亮起", "An offbeat key press does not fill a slot")
+		_click(stage.rehearsal_panel)
+		_check(run.picks.is_empty() and run.message == "等空拍铜珠亮起", "An offbeat click on the chart does not fill a slot")
 	_key(KEY_F)
 	_until(3.0 * Model.BEAT - 0.075)
-	_key(KEY_J)
-	_check(run.picks.get(3) == 0, "The remapped keyboard plays pipa inside the early window")
+	if check_inputs:
+		_click(stage.rehearsal_panel)
+	else:
+		_key(KEY_J)
+	_check(run.picks.get(3) == 0, "A chart click or the remapped key plays pipa inside the early window")
 	_wait_for(Run.State.STREET, 170)
 	_check(run.stop == 1 and not run.recruited, "The tea house teaches the cue and does not recruit a member")
 	_walk_to(Vector2(4810, 80))
 	_walk_to(Vector2(5120, 14))
 	_walk_to(Run.VENUES[1])
 	_check(run.companions[0].distance_to(run.position) < 123.0, "The traveler follows the corner through the street")
-	_key(KEY_ENTER)
+	if check_inputs:
+		_click_at(Vector2(610, 380))
+	else:
+		_key(KEY_ENTER)
 	_wait_for(Run.State.RESPONSE, 800)
+	_check(stage.rehearsal_panel.visible and stage.rehearsal_panel.size == Vector2(780, 190)
+		and stage.rehearsal_panel.position == Vector2(235, 105), "The enlarged eight-beat chart is centered above the rehearsal")
 	_until(Model.BEAT)
-	_choose(voices[0])
-	_click_at(Vector2(610, 380))
+	if check_inputs:
+		_choose(1)
+		_click(stage.transfer[voices[0]])
+		_check(stage.model.equipped == voices[0] and run.picks.is_empty(), "Clicking an instrument plaque only changes instruments")
+	else:
+		_choose(voices[0])
+	_click(stage.rehearsal_panel)
 	_check(run.picks.get(1) == voices[0], "Mouse notes record the selected timbre")
 	if check_inputs:
 		_until(3.0 * Model.BEAT)
-		_key(KEY_J)
+		_click(stage.rehearsal_panel)
 		_check(run.picks.size() == 1 and run.message == "这一拍休止", "A marked rest must stay silent")
 	_until(5.0 * Model.BEAT + 0.055)
 	_choose(voices[1])
-	_key(KEY_J)
+	if check_inputs:
+		_click(stage.rehearsal_panel)
+	else:
+		_key(KEY_J)
 	if check_inputs:
 		_until(8.0 * Model.BEAT + 0.2)
 		_check(run.picks.size() == 2 and not run.recruited, "Missing the last beat keeps the recorded notes for another cycle")
 		await _frame("partly-filled")
 	_until((15.0 if check_inputs else 7.0) * Model.BEAT)
 	_choose(voices[2])
-	_key(KEY_J)
+	if check_inputs:
+		_click_at(Vector2(610, 380))
+	else:
+		_key(KEY_J)
 	_wait_for(Run.State.STREET, 170)
 	_check(run.recruited and run.stop == 2 and run.picks.size() == 3, "Only the drummer joins after filling the eight-beat phrase")
 	for x in [5830.0, 6260.0, 6720.0, 7120.0]:
@@ -126,10 +158,14 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 	_check(gap > 27.0 and gap < 72.0, "The troupe closes up at a stop with separate foot positions")
 	if check_inputs:
 		await _frame("three-traveling")
-	_key(KEY_ENTER)
+		_click_at(Vector2(610, 380))
+	else:
+		_key(KEY_ENTER)
 	_check(run.state == Run.State.COUNT_IN, "The lamp venue begins the four-beat count-in")
+	_check(stage.rehearsal_panel.position == Vector2(235, 570), "The finale chart leaves the stage visible and fits above the window edge")
 	var performance: Array[Vector2i] = []
 	var pickup := 0
+	var captured_performance := false
 	for index in range(1660):
 		var previous := run.state
 		run.tick(Model.STEP, Vector2.ZERO)
@@ -140,6 +176,9 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 		stage._process_rehearsal(0.0)
 		if capture and check_inputs and index % 40 == 0:
 			await process_frame
+		if capture and check_inputs and run.state == Run.State.PERFORMANCE and run.lanterns == 7 and not captured_performance:
+			captured_performance = true
+			await _frame("performance-chart")
 		if capture and check_inputs and run.state == Run.State.BOW and previous != Run.State.BOW:
 			await _frame("lit-stage")
 		if run.state == Run.State.WON:
@@ -179,11 +218,11 @@ func _tick(movement: Vector2) -> void:
 	run.tick(Model.STEP, movement)
 	stage._process_rehearsal(0.0)
 
-func _result_button(caption: String) -> Button:
-	for child in stage.cover_copy.get_children():
+func _find_button(container: Control, caption: String) -> Button:
+	for child in container.get_children():
 		if child is Button and child.text == caption:
 			return child
-	_check(false, "Missing result action " + caption)
+	_check(false, "Missing button " + caption)
 	return null
 
 func _key(code: Key) -> void:
@@ -194,9 +233,9 @@ func _key(code: Key) -> void:
 		input.pressed = down
 		root.push_input(input, true)
 
-func _click(button: Button) -> void:
-	if button != null:
-		_click_at(button.get_global_transform_with_canvas() * (button.size * 0.5))
+func _click(control: Control) -> void:
+	if control != null:
+		_click_at(control.get_global_transform_with_canvas() * (control.size * 0.5))
 
 func _click_at(at: Vector2) -> void:
 	for down in [true, false]:

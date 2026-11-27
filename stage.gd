@@ -40,6 +40,9 @@ const CHAPTER_ART := ["res://assets/chapter-preview-chest.jpg", "res://assets/ch
 	"res://assets/chapter-preview-rehearsal.jpg"]
 const CHAPTER_GOALS := ["学会三件乐器，守住戏台灯火。", "过松径与溪桥，护送旅人进镇。", "给同伴留拍，邀堂鼓手入班。"]
 const REHEARSAL_PITCHES := [0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 0.0, 12.0]
+const REHEARSAL_CHART_SIZE := Vector2(780, 190)
+const REHEARSAL_CHART_TOP := 105.0
+const REHEARSAL_CHART_BOTTOM_MARGIN := 20.0
 
 enum Mode { TRIAL, STORY }
 enum ChapterView { NONE, TRANSITION }
@@ -64,7 +67,6 @@ var rehearsal_audio: Array[AudioStreamPlayer] = []
 var rehearsal_panel: Panel
 var rehearsal_heading: Label
 var rehearsal_hint: Label
-var rehearsal_action: Button
 var _seal_paper := _atlas_piece(OPERA_UI, VERMILION_ART)
 var _jade_paper := _atlas_piece(OPERA_UI, JADE_ART)
 var _playbill_paper := _atlas_piece(OPERA_UI, PLAYBILL_ART)
@@ -254,12 +256,11 @@ func _build_hud() -> void:
 	lesson_heading = _label(lesson_sign, "", Rect2(13, 7, 442, 25), 15, VERMILION, true, true)
 	_rect(lesson_sign, Rect2(28, 32, 412, 1), Color("#a56c4055"))
 	lesson_instruction = _label(lesson_sign, "", Rect2(12, 34, 444, 26), 18, INK, true)
-	rehearsal_panel = _paper_sheet(hud, Rect2(318, 105, 614, 153))
+	var chart_at := Vector2((SIZE.x - REHEARSAL_CHART_SIZE.x) * 0.5, REHEARSAL_CHART_TOP)
+	rehearsal_panel = _paper_sheet(hud, Rect2(chart_at, REHEARSAL_CHART_SIZE))
 	rehearsal_panel.draw.connect(_draw_rehearsal_chart)
-	rehearsal_heading = _label(rehearsal_panel, "", Rect2(18, 8, 578, 33), 24, VERMILION, true, true)
-	rehearsal_hint = _label(rehearsal_panel, "", Rect2(18, 112, 578, 28), 17, INK, true)
-	rehearsal_action = _menu_button(hud, "试奏", Rect2(529, 183, 192, 46), _interact_rehearsal)
-	rehearsal_action.focus_mode = Control.FOCUS_NONE
+	rehearsal_heading = _label(rehearsal_panel, "", Rect2(24, 10, REHEARSAL_CHART_SIZE.x - 48, 40), 30, VERMILION, true, true)
+	rehearsal_hint = _label(rehearsal_panel, "", Rect2(24, 139, REHEARSAL_CHART_SIZE.x - 48, 36), 22, INK, true)
 	_build_instrument_plaques()
 	hud.add_child(cover)
 	cover.size = SIZE
@@ -1192,10 +1193,12 @@ func _update_hud() -> void:
 	elif streets:
 		lesson_heading.text = "%s · %s" % [Rehearsal.NAMES[rehearsal.stop], ["认拍", "邀鼓", "试奏"][rehearsal.stop]]
 		var directions := ["往前走，到茶铺和旅人对一段拍子。", "到客栈，用一段接奏邀堂鼓手入班。", "带两位同伴到街口灯棚。"]
-		lesson_instruction.text = "按 Enter 或点击试奏" if rehearsal.can_interact() else directions[rehearsal.stop]
-		if rehearsal.time < rehearsal.message_until:
+		lesson_instruction.text = directions[rehearsal.stop]
+		if rehearsal.can_interact():
+			lesson_instruction.text = "左键开始演奏"
+		elif rehearsal.time < rehearsal.message_until:
 			lesson_instruction.text = rehearsal.message
-	_update_rehearsal_ui(live and third, streets)
+	_update_rehearsal_ui(live and third)
 	arena.show_practice_marker = live and learning and tutorial.step == Tutorial.Step.MOVE
 	for index in range(transfer.size()):
 		var card := transfer[index]
@@ -1212,19 +1215,19 @@ func _update_hud() -> void:
 	feedback_label.text = feedback if model.time < feedback_end else ""
 	hud.queue_redraw()
 
-func _update_rehearsal_ui(active: bool, streets: bool) -> void:
-	rehearsal_action.visible = streets and rehearsal.can_interact()
+func _update_rehearsal_ui(active: bool) -> void:
 	rehearsal_panel.visible = active and rehearsal.is_playing()
 	if not rehearsal_panel.visible:
 		return
-	rehearsal_panel.position.y = 575.0 if rehearsal.stop == 2 else 105.0
+	rehearsal_panel.position.y = SIZE.y - REHEARSAL_CHART_SIZE.y - REHEARSAL_CHART_BOTTOM_MARGIN \
+		if rehearsal.stop == 2 else REHEARSAL_CHART_TOP
 	match rehearsal.state:
 		Rehearsal.State.DEMO:
 			rehearsal_heading.text = "先听一遍"
 			rehearsal_hint.text = "记住同伴的拍子。写着「接」的铜珠留给你。"
 		Rehearsal.State.RESPONSE:
 			rehearsal_heading.text = "给空拍接一个音"
-			rehearsal_hint.text = "铜珠亮起时点左键，或按 %s。" % preferences.key_label(4)
+			rehearsal_hint.text = "「接」亮起时点左键，或按 %s。" % preferences.key_label(4)
 			if rehearsal.time < rehearsal.message_until:
 				rehearsal_hint.text = rehearsal.message
 		Rehearsal.State.COUNT_IN:
@@ -1243,13 +1246,13 @@ func _draw_rehearsal_chart() -> void:
 	var elapsed := rehearsal.clock + accumulator
 	var nearest := roundi(elapsed / Model.BEAT)
 	var active_slot := posmod(nearest, beats.size()) if nearest >= 0 and Model.beat_near(elapsed) else -1
-	var gap := 62.0 if beats.size() == 8 else 77.0
-	var first := 307.0 - gap * (beats.size() - 1) * 0.5
-	var center := Vector2(first, 77)
+	var gap := 82.0 if beats.size() == 8 else 102.0
+	var first := (rehearsal_panel.size.x - gap * (beats.size() - 1)) * 0.5
+	var center := Vector2(first, 96)
 	rehearsal_panel.draw_line(center, center + Vector2(gap * (beats.size() - 1), 0), Color("#a67d59"), 2.0, true)
 	var cursor_beat := fposmod(elapsed / Model.BEAT, float(beats.size()))
 	if elapsed >= 0.0 and cursor_beat <= float(beats.size() - 1):
-		rehearsal_panel.draw_circle(Vector2(first + gap * cursor_beat, 46), 3.6, VERMILION, true, -1, true)
+		rehearsal_panel.draw_circle(Vector2(first + gap * cursor_beat, 56), 4.6, VERMILION, true, -1, true)
 	for slot in range(beats.size()):
 		var mark := center + Vector2(slot * gap, 0.0)
 		var voice: int = beats[slot]
@@ -1260,12 +1263,12 @@ func _draw_rehearsal_chart() -> void:
 		var caption: String = ["琵", "唢", "钟", "板", "鼓", "休", "接"][voice]
 		var rim := Color("#915b30") if voice == Rehearsal.Voice.OPEN else Color("#39261c")
 		if bright:
-			rehearsal_panel.draw_circle(mark, 28, Color("#fff7c2"), true, -1, true)
-		rehearsal_panel.draw_circle(mark + Vector2(0, 2), 23, rim, true, -1, true)
-		rehearsal_panel.draw_circle(mark, 21, tone.lightened(0.19) if bright else tone, true, -1, true)
-		var width := font_main.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 20).x
-		rehearsal_panel.draw_string(font_main, mark + Vector2(-width * 0.5, 7), caption,
-			HORIZONTAL_ALIGNMENT_LEFT, -1.0, 20, INK if voice >= Rehearsal.Voice.REST else PAPER)
+			rehearsal_panel.draw_circle(mark, 35, Color("#fff7c2"), true, -1, true)
+		rehearsal_panel.draw_circle(mark + Vector2(0, 2), 29, rim, true, -1, true)
+		rehearsal_panel.draw_circle(mark, 27, tone.lightened(0.19) if bright else tone, true, -1, true)
+		var width := font_main.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 25).x
+		rehearsal_panel.draw_string(font_main, mark + Vector2(-width * 0.5, 9), caption,
+			HORIZONTAL_ALIGNMENT_LEFT, -1.0, 25, INK if voice >= Rehearsal.Voice.REST else PAPER)
 
 func _lesson_instruction() -> String:
 	match tutorial.step:
@@ -1502,7 +1505,10 @@ func _chapter_navigation(key: int) -> bool:
 func _unhandled_input(event: InputEvent) -> void:
 	if _live() and event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if rehearsal != null:
-			_attack(model.aim)
+			if rehearsal.state == Rehearsal.State.STREET:
+				_interact_rehearsal()
+			elif rehearsal.state == Rehearsal.State.RESPONSE:
+				_attack(model.aim)
 			return
 		var local := (arena.make_input_local(event) as InputEventMouseButton).position
 		var world := arena.aim_point(local)
