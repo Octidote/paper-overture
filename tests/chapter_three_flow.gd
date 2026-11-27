@@ -62,7 +62,7 @@ func _check_chapter() -> void:
 	_check(stage.rehearsal == null and stage.arena.rehearsal == null and stage.model.state == Model.State.READY, "Result returns to the normal title")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(stage.progress_path))
 	if failures == 0:
-		print("PASS chapter three: left-click venues and chart, isolated controls, keyboard, two arrangements, pause and finale. Driver: ", AudioServer.get_driver_name())
+		print("PASS chapter three: centered score, clicks inside and outside, isolated controls, two arrangements, pause and finale. Driver: ", AudioServer.get_driver_name())
 	quit(1 if failures else 0)
 
 func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i]:
@@ -96,8 +96,8 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 		_key(KEY_ESCAPE)
 		_check(not stage.paused, "Esc resumes the same phrase")
 		_until(3.0 * Model.BEAT - 0.16)
-		_click(stage.rehearsal_panel)
-		_check(run.picks.is_empty() and run.message == "等空拍铜珠亮起", "An offbeat click on the chart does not fill a slot")
+		_click_chart_space(Vector2(-42, 140))
+		_check(run.picks.is_empty() and run.message == "等空拍铜珠亮起", "An offbeat click outside the chart still uses the timing window")
 	_key(KEY_F)
 	_until(3.0 * Model.BEAT - 0.075)
 	if check_inputs:
@@ -116,17 +116,20 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 	else:
 		_key(KEY_ENTER)
 	_wait_for(Run.State.RESPONSE, 800)
-	_check(stage.rehearsal_panel.visible and stage.rehearsal_panel.size == Vector2(780, 190)
-		and stage.rehearsal_panel.position == Vector2(235, 105), "The enlarged eight-beat chart is centered above the rehearsal")
+	var chart := stage.rehearsal_panel.get_rect()
+	_check(stage.rehearsal_panel.visible and chart == Rect2(95, 250, 1060, 280), "The eight-beat chart is enlarged and centered")
+	var foot := stage.arena.projection.to_screen(run.position)
+	_check(foot.y > chart.end.y + 70 and foot.y < 700, "The musicians fit below the chart and above the plaques")
 	_until(Model.BEAT)
 	if check_inputs:
 		_choose(1)
 		_click(stage.transfer[voices[0]])
 		_check(stage.model.equipped == voices[0] and run.picks.is_empty(), "Clicking an instrument plaque only changes instruments")
+		_click_chart_space(Vector2(-42, 140))
 	else:
 		_choose(voices[0])
-	_click(stage.rehearsal_panel)
-	_check(run.picks.get(1) == voices[0], "Mouse notes record the selected timbre")
+		_click(stage.rehearsal_panel)
+	_check(run.picks.get(1) == voices[0], "A timed click on the chart or to its left records the selected timbre")
 	if check_inputs:
 		_until(3.0 * Model.BEAT)
 		_click(stage.rehearsal_panel)
@@ -134,7 +137,8 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 	_until(5.0 * Model.BEAT + 0.055)
 	_choose(voices[1])
 	if check_inputs:
-		_click(stage.rehearsal_panel)
+		_click_chart_space(Vector2(chart.size.x + 42, 140))
+		_check(run.picks.get(5) == voices[1], "A timed click to the right of the chart counts")
 	else:
 		_key(KEY_J)
 	if check_inputs:
@@ -144,7 +148,8 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 	_until((15.0 if check_inputs else 7.0) * Model.BEAT)
 	_choose(voices[2])
 	if check_inputs:
-		_click_at(Vector2(610, 380))
+		_click_chart_space(Vector2(chart.size.x * 0.5, chart.size.y + 80))
+		_check(run.picks.get(7) == voices[2], "A timed click below the chart counts")
 	else:
 		_key(KEY_J)
 	_wait_for(Run.State.STREET, 170)
@@ -162,7 +167,11 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 	else:
 		_key(KEY_ENTER)
 	_check(run.state == Run.State.COUNT_IN, "The lamp venue begins the four-beat count-in")
-	_check(stage.rehearsal_panel.position == Vector2(235, 570), "The finale chart leaves the stage visible and fits above the window edge")
+	_check(stage.rehearsal_panel.get_rect() == chart, "The finale uses the same centered chart")
+	var floor_before := stage.arena.projection.to_screen(run.destination()).y
+	stage.arena.follow_traveler(Model.STEP)
+	var eased_floor := stage.arena.projection.to_screen(run.destination()).y
+	_check(eased_floor > floor_before and eased_floor < 650, "Starting the finale eases the camera toward the stage composition")
 	var performance: Array[Vector2i] = []
 	var pickup := 0
 	var captured_performance := false
@@ -174,13 +183,19 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 		elif run.state == Run.State.COUNT_IN:
 			pickup += run.notes.size()
 		stage._process_rehearsal(0.0)
+		if index == 0:
+			var floor_y := stage.arena.projection.to_screen(run.destination()).y
+			_check(floor_y - 162 > chart.end.y and floor_y + 68 < Stage.SIZE.y,
+				"The lantern canopy and the entire platform fit below the chart")
 		if capture and check_inputs and index % 40 == 0:
 			await process_frame
 		if capture and check_inputs and run.state == Run.State.PERFORMANCE and run.lanterns == 7 and not captured_performance:
 			captured_performance = true
 			await _frame("performance-chart")
-		if capture and check_inputs and run.state == Run.State.BOW and previous != Run.State.BOW:
-			await _frame("lit-stage")
+		if run.state == Run.State.BOW and previous != Run.State.BOW:
+			_check(not stage.rehearsal_panel.visible, "The score is hidden for the bow")
+			if capture and check_inputs:
+				await _frame("lit-stage")
 		if run.state == Run.State.WON:
 			break
 	var phrase: Array[Vector2i] = [Vector2i(Run.Voice.DRUM, 0), Vector2i(voices[0], 1), Vector2i(Run.Voice.CLAPPER, 2),
@@ -236,6 +251,9 @@ func _key(code: Key) -> void:
 func _click(control: Control) -> void:
 	if control != null:
 		_click_at(control.get_global_transform_with_canvas() * (control.size * 0.5))
+
+func _click_chart_space(at: Vector2) -> void:
+	_click_at(stage.rehearsal_panel.get_global_transform_with_canvas() * at)
 
 func _click_at(at: Vector2) -> void:
 	for down in [true, false]:

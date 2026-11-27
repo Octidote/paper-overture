@@ -10,6 +10,8 @@ const ForestArt = preload("res://forest_art.gd")
 const TownStreet = preload("res://town_street.gd")
 const Rehearsal = preload("res://town_rehearsal.gd")
 const RehearsalArt = preload("res://rehearsal_art.gd")
+const REHEARSAL_FOOT_Y := 638.0
+const REHEARSAL_STAGE_Y := 702.0
 const GOLD := Color("#f9cf89")
 const ATTACK_POSE_TIME := 0.21
 const REACTION_TIME := 0.12
@@ -76,7 +78,13 @@ func follow_traveler(delta := 0.0) -> void:
 	else:
 		var on_stage := rehearsal.stop == 2 and rehearsal.state != Rehearsal.State.STREET
 		var center := rehearsal.position + Vector2(-85 if on_stage else 116, 0)
-		_forest_view.center = _forest_view.center.lerp(center, 1.0 - exp(-7.0 * delta)) if delta > 0.0 else center
+		var playing := rehearsal.is_playing()
+		if playing:
+			var subject_y := rehearsal.destination().y if on_stage else rehearsal.position.y
+			var screen_y := REHEARSAL_STAGE_Y if on_stage else REHEARSAL_FOOT_Y
+			center.y = subject_y - (screen_y - ForestProjection.VIEW_AT.y) / ForestProjection.STRETCH.y
+		var follow_speed := 12.0 if playing else 7.0
+		_forest_view.center = _forest_view.center.lerp(center, 1.0 - exp(-follow_speed * delta)) if delta > 0.0 else center
 	if _town_street == null and _forest_view.center.x >= Escort.GATE - 1000.0:
 		_town_street = TownStreet.new()
 		_town_street.rehearsal_layout = rehearsal != null
