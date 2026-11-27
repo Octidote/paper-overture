@@ -6,9 +6,13 @@ const Glyph = preload("res://instrument_glyph.gd")
 const TitleBackdrop = preload("res://title_backdrop.gd")
 const ImpactAudio = preload("res://impact_audio.gd")
 const CHEST_UI = preload("res://assets/chest-interface.png")
+const OPERA_UI = preload("res://assets/opera-ui.png")
 const BEAM_ART := Rect2(19, 136, 1547, 158)
 const PLAQUE_ART := Rect2(309, 415, 966, 174)
 const BASE_ART := Rect2(20, 703, 1546, 194)
+const VERMILION_ART := Rect2(65, 108, 786, 266)
+const JADE_ART := Rect2(920, 108, 787, 266)
+const PLAYBILL_ART := Rect2(73, 435, 1627, 413)
 const SIZE := Vector2(1250, 780)
 const STAGE_AT := Vector2(73, 72)
 const STAGE_SIZE := Vector2(960, 560)
@@ -16,9 +20,12 @@ const STAGE_SCALE := 1.15
 const PAPER := Color("#f5e8d0")
 const GOLD := Color("#f2c48b")
 const DIM := Color("#c2ad92")
-const COPPER := Color("#9f6a45")
-const DARK_COPPER := Color("#4c3325")
-const INK := Color("#382821")
+const COPPER := Color("#b48961")
+const DARK_COPPER := Color("#473125")
+const INK := Color("#3b2a21")
+const VERMILION := Color("#862f25")
+const FOLD := Color("#ab8055a6")
+const PLAYBILL_TONE := Color(0.95, 0.94, 0.93)
 
 var model := Model.new()
 var arena := Arena.new()
@@ -29,6 +36,9 @@ var cover := Control.new()
 var cover_copy := Control.new()
 var cover_shade: ColorRect
 var title_backdrop := TitleBackdrop.new()
+var _seal_paper := _atlas_piece(OPERA_UI, VERMILION_ART)
+var _jade_paper := _atlas_piece(OPERA_UI, JADE_ART)
+var _playbill_paper := _atlas_piece(OPERA_UI, PLAYBILL_ART)
 var menu_sound: Button
 var wave_heading: Label
 var wave_counter: Label
@@ -39,6 +49,7 @@ var hints: Label
 var sound_button: Button
 var transfer: Array[Button] = []
 var transfer_faces: Array[Control] = []
+var transfer_wood: Array[TextureRect] = []
 var transfer_titles: Array[Label] = []
 var transfer_progress: Array[ColorRect] = []
 var drum := AudioStreamPlayer.new()
@@ -76,13 +87,24 @@ func _ready() -> void:
 	_update_hud()
 	queue_redraw()
 
-func _paper_skin(fill: Color) -> StyleBoxFlat:
-	var box := StyleBoxFlat.new()
-	box.bg_color = fill
-	box.set_corner_radius_all(2)
-	box.shadow_color = Color("#08090696")
-	box.shadow_size = 7
-	box.shadow_offset = Vector2(1, 5)
+func _atlas_piece(image: Texture2D, region: Rect2) -> AtlasTexture:
+	var texture := AtlasTexture.new()
+	texture.atlas = image
+	texture.region = region
+	texture.filter_clip = true
+	return texture
+
+func _paper_skin(texture: Texture2D, tone: Color, pressed := false) -> StyleBoxTexture:
+	var box := StyleBoxTexture.new()
+	box.texture = texture
+	box.modulate_color = tone
+	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+		box.set_texture_margin(side, 12.0)
+		box.set_content_margin(side, 0.0)
+	if pressed:
+		box.expand_margin_top = -2.0
+		box.expand_margin_bottom = 2.0
+		box.content_margin_top = 4.0
 	return box
 
 func _rect(parent: Control, area: Rect2, fill: Color) -> ColorRect:
@@ -94,12 +116,12 @@ func _rect(parent: Control, area: Rect2, fill: Color) -> ColorRect:
 	parent.add_child(node)
 	return node
 
-func _paper_sheet(parent: Control, area: Rect2, fill: Color) -> Panel:
+func _paper_sheet(parent: Control, area: Rect2) -> Panel:
 	var node := Panel.new()
 	node.position = area.position
 	node.size = area.size
 	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	node.add_theme_stylebox_override("panel", _paper_skin(fill))
+	node.add_theme_stylebox_override("panel", _paper_skin(_playbill_paper, PLAYBILL_TONE))
 	parent.add_child(node)
 	return node
 
@@ -137,37 +159,14 @@ func _button(parent: Control, value: String, area: Rect2, callback: Callable, on
 	return node
 
 func _wood(parent: Control, area: Rect2) -> TextureRect:
-	var texture := AtlasTexture.new()
-	texture.atlas = CHEST_UI
-	texture.region = PLAQUE_ART
-	texture.filter_clip = true
 	var wood := TextureRect.new()
-	wood.texture = texture
+	wood.texture = _atlas_piece(CHEST_UI, PLAQUE_ART)
 	wood.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	wood.position = area.position
 	wood.size = area.size
 	wood.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(wood)
 	return wood
-
-func _plaque_button(parent: Control, value: String, area: Rect2, callback: Callable) -> Button:
-	var button := _button(parent, value, area, callback)
-	button.self_modulate = Color.TRANSPARENT
-	var wood := _wood(button, Rect2(Vector2.ZERO, area.size))
-	var lettering := _label(button, value, Rect2(Vector2.ZERO, area.size), 24, PAPER, true, true)
-	button.mouse_entered.connect(func() -> void:
-		wood.modulate = Color(1.21, 1.13, 0.97)
-		lettering.modulate = GOLD)
-	button.mouse_exited.connect(func() -> void:
-		wood.modulate = Color.WHITE
-		lettering.modulate = Color.WHITE)
-	button.button_down.connect(func() -> void:
-		wood.position.y = 2.0
-		lettering.position.y = 2.0)
-	button.button_up.connect(func() -> void:
-		wood.position.y = 0.0
-		lettering.position.y = 0.0)
-	return button
 
 func _glyph(parent: Control, index: int, at: Vector2, tint: Color) -> void:
 	var node := Glyph.new()
@@ -212,7 +211,9 @@ func _build_instrument_plaques() -> void:
 		face.draw.connect(_draw_rank_studs.bind(face, i))
 		card.add_child(face)
 		transfer_faces.append(face)
-		_wood(face, Rect2(Vector2.ZERO, card.size)).show_behind_parent = true
+		var wood := _wood(face, Rect2(Vector2.ZERO, card.size))
+		wood.show_behind_parent = true
+		transfer_wood.append(wood)
 		_glyph(face, i, Vector2(11, 0), data.tint)
 		transfer_titles.append(_label(face, data.title, Rect2(77, 2, 58, 39), 22, PAPER, false, true))
 		_label(face, str(i + 1), Rect2(54, 5, 20, 34), 14, DIM, true)
@@ -365,32 +366,26 @@ func _redraw_cover(focus_guide := false) -> void:
 			if paused:
 				_label(cover_copy, "歇一拍", Rect2(268, 130, 424, 83), 54, PAPER, true, true)
 				_label(cover_copy, "WASD 走位　·　左键出招　·　1–3 切换乐器", Rect2(240, 221, 480, 31), 16, DIM, true)
-				_plaque_button(cover_copy, "继续", Rect2(391, 281, 178, 50), _pause)
+				_menu_button(cover_copy, "继续", Rect2(391, 281, 178, 50), _pause, true, false)
 				_button(cover_copy, "玩法说明", Rect2(360, 348, 120, 38), _toggle_guide)
 				menu_sound = _button(cover_copy, "声音关" if muted else "声音开", Rect2(480, 348, 120, 38), _toggle_sound)
 
-func _menu_button(parent: Control, value: String, area: Rect2, callback: Callable, primary := false) -> Button:
+func _menu_button(parent: Control, value: String, area: Rect2, callback: Callable, primary := false, keyboard_focus := true) -> Button:
 	var node := _button(parent, value, area, callback)
-	node.focus_mode = Control.FOCUS_ALL
-	node.add_theme_font_override("font", font_main)
-	node.add_theme_font_size_override("font_size", 20)
-	var normal := Color("#eac690") if primary else Color("#23332c")
-	var hover := Color("#f5d7a4") if primary else Color("#31473c")
-	var pressed := Color("#d7aa6f") if primary else Color("#192a23")
-	for style in ["normal", "hover", "pressed"]:
-		var box := StyleBoxFlat.new()
-		box.set_corner_radius_all(7)
-		box.bg_color = normal if style == "normal" else hover if style == "hover" else pressed
-		node.add_theme_stylebox_override(style, box)
+	node.focus_mode = Control.FOCUS_ALL if keyboard_focus else Control.FOCUS_NONE
+	node.add_theme_font_size_override("font_size", 22)
+	var paper := _seal_paper if primary else _jade_paper
+	node.add_theme_stylebox_override("normal", _paper_skin(paper, Color.WHITE))
+	node.add_theme_stylebox_override("hover", _paper_skin(paper, Color(1.18, 1.14, 1.10)))
+	node.add_theme_stylebox_override("pressed", _paper_skin(paper, Color(0.83, 0.80, 0.77), true))
 	var focus := StyleBoxFlat.new()
-	focus.set_corner_radius_all(9)
+	focus.set_corner_radius_all(6)
 	focus.draw_center = false
 	focus.set_border_width_all(2)
-	focus.set_expand_margin_all(3.0)
-	focus.border_color = GOLD
+	focus.border_color = COPPER
 	node.add_theme_stylebox_override("focus", focus)
 	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
-		node.add_theme_color_override(state, INK if primary else PAPER)
+		node.add_theme_color_override(state, Color("#ffedcf") if primary else PAPER)
 	return node
 
 func _title_cover(focus_guide: bool) -> void:
@@ -420,18 +415,18 @@ func _focus_menu_button(button: Button) -> void:
 
 func _result_cover() -> void:
 	var won := model.state == Model.State.WON
-	var accent := Color("#885831") if won else Color("#923e2b")
-	var paper_tone := Color("#d9c19a")
-	_paper_sheet(cover_copy, Rect2(134, 85, 692, 378), paper_tone)
-	_fold_corner(cover_copy, Vector2(826, 85), 26.0, paper_tone.darkened(0.19))
+	var accent := VERMILION if won else Color("#6c402d")
+	_paper_sheet(cover_copy, Rect2(134, 85, 692, 378))
+	_fold_corner(cover_copy, Vector2(822, 89), 23.0, FOLD)
 	_label(cover_copy, "此曲退百妖" if won else "灯火已尽", Rect2(155, 116, 650, 90), 50, INK, true, true)
+	_rect(cover_copy, Rect2(197, 211, 566, 1.0), Color("#97513971"))
 	var rate := roundi(100.0 * model.clean_notes / maxi(1, model.notes))
 	var stats := [["灯火", "%d/3" % model.lamps], ["踩拍率", "%d%%" % rate], ["合奏", str(model.ensembles)], ["最大连撞", str(model.best_chain)]]
 	for index in range(stats.size()):
 		var area := Rect2(166 + index * 160, 229, 148, 100)
 		_label(cover_copy, stats[index][1], Rect2(area.position + Vector2(0, 10), Vector2(148, 52)), 30, accent, true, true)
 		_label(cover_copy, stats[index][0], Rect2(area.position + Vector2(0, 65), Vector2(148, 24)), 15, INK, true, true)
-	_plaque_button(cover_copy, "再来一局", Rect2(384, 359, 192, 53), _new_round)
+	_menu_button(cover_copy, "再来一局", Rect2(384, 359, 192, 53), _new_round, true, false)
 
 func _fold_corner(parent: Control, top_right: Vector2, width: float, tint: Color) -> void:
 	var fold := Polygon2D.new()
@@ -445,17 +440,16 @@ func _upgrade_cover() -> void:
 	for index in range(3):
 		var data := model.instrument(index)
 		var rank := model.levels[index]
-		var tint: Color = Color("#8d572b") if rank == 2 else data.tint.darkened(0.65)
-		var paper_tone := Color("#d6bc91")
+		var tint: Color = VERMILION if rank == 2 else data.tint.darkened(0.68)
 		var card := _button(cover_copy, "", Rect2(60 + index * 292, 217, 256, 244), _select_upgrade.bind(index))
-		card.add_theme_stylebox_override("normal", _paper_skin(paper_tone))
-		card.add_theme_stylebox_override("hover", _paper_skin(paper_tone.lightened(0.19)))
-		card.add_theme_stylebox_override("pressed", _paper_skin(paper_tone.darkened(0.10)))
+		card.add_theme_stylebox_override("normal", _paper_skin(_playbill_paper, PLAYBILL_TONE))
+		card.add_theme_stylebox_override("hover", _paper_skin(_playbill_paper, Color(1.07, 1.05, 1.01)))
+		card.add_theme_stylebox_override("pressed", _paper_skin(_playbill_paper, Color(0.87, 0.83, 0.80)))
 		var featured: String = data.upgrade_titles[rank] if rank < 2 else "护灯"
 		var explain: String = data.upgrade_descriptions[rank] if rank < 2 else "补一盏灯。满灯时抵挡下一次熄灯。"
 		var header: String = "%s · %d阶" % [data.title, rank + 1] if rank < 2 else "%s已满阶" % data.title
-		_fold_corner(card, Vector2(256, 0), 27.0, paper_tone.darkened(0.20))
-		_label(card, str(index + 1), Rect2(19, 16, 25, 27), 17, INK, true, true)
+		_fold_corner(card, Vector2(252, 4), 20.0, FOLD)
+		_label(card, str(index + 1), Rect2(19, 16, 25, 27), 17, VERMILION, true, true)
 		_glyph(card, index, Vector2(105, 24), tint)
 		_label(card, header, Rect2(8, 76, 240, 26), 15, INK, true)
 		_label(card, featured, Rect2(8, 101, 240, 52), 32, tint, true, true)
@@ -469,13 +463,13 @@ func _guide_cover() -> void:
 	body.size = STAGE_SIZE
 	body.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cover_copy.add_child(body)
-	var paper_tone := Color("#d8c09a")
-	_paper_sheet(body, Rect2(100, 37, 760, 484), paper_tone)
-	_fold_corner(body, Vector2(860, 37), 29.0, paper_tone.darkened(0.19))
+	_paper_sheet(body, Rect2(100, 37, 760, 484))
+	_fold_corner(body, Vector2(856, 41), 24.0, FOLD)
 	_label(body, "玩法与制作说明", Rect2(100, 54, 760, 68), 37, INK, true, true)
+	_rect(body, Rect2(147, 121, 666, 1.0), Color("#97513971"))
 	var text := "WASD 走位，鼠标左键出招，1–3 或点击木牌切乐器。\n朝外推纸怪，并用连撞把它们送下戏台。\n箱盖铜珠亮起时出招更强，连续三次踩准触发合奏。\n前四波清场后按 1–3 或点击折页选强化。守住灯火，清完五波。"
 	_label(body, text, Rect2(121, 137, 718, 126), 18, INK, true)
-	_label(body, "Codex 辅助开发、音色合成与关卡测试，ImageGen 生成戏箱、木牌、剪纸纹样与主菜单插画。\n角色、纸怪与音浪由程序绘制，演奏音色为原创合成。", Rect2(114, 278, 732, 62), 14, INK, true)
+	_label(body, "Codex 辅助开发、音色合成与关卡测试，ImageGen 生成戏箱、戏单、剪纸纹样与主菜单插画。\n角色、纸怪与音浪由程序绘制，演奏音色为原创合成。", Rect2(114, 278, 732, 62), 14, INK, true)
 	var sources := [
 		["浦东派琵琶", "https://www.ihchina.cn/project_details/12689/"],
 		["于都唢呐", "https://www.ihchina.cn/project_details/12511/"],
@@ -484,11 +478,10 @@ func _guide_cover() -> void:
 	for index in range(sources.size()):
 		var source: Array = sources[index]
 		_button(body, source[0], Rect2(201 + index * 187, 348, 173, 38), OS.shell_open.bind(source[1]), true)
-	if model.state == Model.State.READY:
-		var back := _menu_button(body, "返回", Rect2(402, 423, 156, 48), _toggle_guide, true)
+	var main_menu := model.state == Model.State.READY
+	var back := _menu_button(body, "返回", Rect2(402, 423, 156, 48), _toggle_guide, true, main_menu)
+	if main_menu:
 		_focus_menu_button.call_deferred(back)
-	else:
-		_plaque_button(body, "返回", Rect2(402, 423, 156, 48), _toggle_guide)
 
 func _update_hud() -> void:
 	var wave_info := model.wave_data()
@@ -503,9 +496,9 @@ func _update_hud() -> void:
 		var selected := model.equipped == index
 		var face := transfer_faces[index]
 		face.position.y = (-4.0 if selected else 0.0) + (2.0 if card.is_pressed() else 0.0)
-		var finish := Color(1.16, 1.06, 0.94) if selected else Color(0.85, 0.78, 0.71)
-		face.modulate = finish.lightened(0.12) if card.is_hovered() else finish
-		transfer_titles[index].modulate = GOLD if selected else Color.WHITE
+		var finish := Color(0.93, 0.83, 0.74) if selected else Color(0.69, 0.63, 0.58)
+		transfer_wood[index].modulate = finish.lightened(0.09) if card.is_hovered() else finish
+		transfer_titles[index].modulate = GOLD if selected else Color("#e1cfb7")
 		face.queue_redraw()
 		var value := clampf((model.ready_at[index] - model.time) / model.cooldown(index), 0.0, 1.0)
 		transfer_progress[index].size.x = 71.0 * value
@@ -607,17 +600,17 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, SIZE), Color("#0c1612"))
-	draw_texture_rect_region(CHEST_UI, Rect2(73, 710, 1104, 69), BASE_ART, Color(0.69, 0.58, 0.49))
+	draw_texture_rect_region(CHEST_UI, Rect2(73, 710, 1104, 69), BASE_ART, Color(0.62, 0.55, 0.48))
 
 func _draw_chest_hud() -> void:
-	hud.draw_texture_rect_region(CHEST_UI, Rect2(73, 37, 1104, 54), BEAM_ART)
+	hud.draw_texture_rect_region(CHEST_UI, Rect2(73, 37, 1104, 54), BEAM_ART, Color(0.78, 0.72, 0.66))
 	var start := Vector2(415, 64)
 	var length := 290.0
 	var midpoint := start + Vector2(length * 0.5, 0)
 	var wing := Model.WINDOW / Model.BEAT * length
 	var on_beat := _live() and Model.beat_near(meter_time)
 	hud.draw_line(start, start + Vector2(length, 0), Color("#180f0c"), 2.0, true)
-	hud.draw_line(midpoint - Vector2(wing, 0), midpoint + Vector2(wing, 0), Color("#b88247") if on_beat else Color("#734f31"), 2.0, true)
+	hud.draw_line(midpoint - Vector2(wing, 0), midpoint + Vector2(wing, 0), Color("#d5a267") if on_beat else Color("#795635"), 2.0, true)
 	for tick in range(9):
 		var mark := start + Vector2(length * tick / 8.0, 0)
 		var height := 8.0 if tick == 4 else 4.5
@@ -632,5 +625,5 @@ func _draw_chest_hud() -> void:
 
 func _stud(canvas: CanvasItem, at: Vector2, radius: float, lit: bool) -> void:
 	canvas.draw_circle(at + Vector2(0, 1.3), radius + 1.0, Color("#190f0a"), true, -1.0, true)
-	canvas.draw_circle(at, radius, GOLD if lit else COPPER.darkened(0.38), true, -1.0, true)
-	canvas.draw_circle(at - Vector2(0.9, 1.2), radius * 0.42, Color("#fff4ba") if lit else COPPER, true, -1.0, true)
+	canvas.draw_circle(at, radius, GOLD if lit else COPPER.darkened(0.48), true, -1.0, true)
+	canvas.draw_circle(at - Vector2(0.9, 1.2), radius * 0.42, Color("#fff4ba") if lit else COPPER.darkened(0.25), true, -1.0, true)
