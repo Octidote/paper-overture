@@ -5,6 +5,7 @@ const ForestProjection = preload("res://forest_projection.gd")
 const PROPS = preload("res://assets/escort-props.png")
 const TERRAIN = preload("res://assets/escort-terrain.png")
 const TownStreet = preload("res://town_street.gd")
+const Rehearsal = preload("res://town_rehearsal.gd")
 const CHEST = preload("res://assets/chest-stage.jpg")
 const SIZE := Vector2(1250, 780)
 const PINE := Rect2(16, 6, 701, 486)
@@ -28,19 +29,26 @@ func _init(canvas: Node2D, view: ForestProjection) -> void:
 func paint(time: float, town: TownStreet) -> void:
 	var first := _view.center.x - 760.0
 	var last := _view.center.x + 900.0
+	var rehearsal_layout := town != null and town.rehearsal_layout
 	_paint_material(PackedVector2Array([Vector2.ZERO, Vector2(SIZE.x, 0), SIZE, Vector2(0, SIZE.y)]), 0, Color("#7f9a88"))
-	_band(first, last, 97.0, Color(0.64, 0.73, 0.69, 0.27), 1)
-	_band(first, last, 78.0, Color(0.68, 0.74, 0.68, 0.68), 1)
-	_band(first, last, 62.0, Color("#b1b4a0"), 1)
+	var trail_end := minf(last, Escort.GATE + 24.0) if rehearsal_layout else last
+	if trail_end > first:
+		_band(first, trail_end, 97.0, Color(0.64, 0.73, 0.69, 0.27), 1)
+		_band(first, trail_end, 78.0, Color(0.68, 0.74, 0.68, 0.68), 1)
+		_band(first, trail_end, 62.0, Color("#b1b4a0"), 1)
 	if last > Escort.BRIDGE_START - 112.0 and first < Escort.BRIDGE_END + 112.0:
 		_bridge(time)
 	_props(first, last, false)
 	if last > Escort.GATE - 278.0:
-		_town_ground(TownStreet.origin())
+		_town_ground(TownStreet.origin(), rehearsal_layout)
 		if town != null:
 			_town(town)
 	for x in [Escort.CHECKPOINT, Escort.GATE - 164.0]:
 		_lantern(_view.to_screen(Vector2(x, Escort.trail_y(x) - 78.0)), time)
+	if rehearsal_layout:
+		for x in range(4770, 7550, 229):
+			if x > first and x < last:
+				_lantern(_view.to_screen(Vector2(x, Rehearsal.street_y(x) - 73.0)), time)
 
 func foreground() -> void:
 	_props(_view.center.x - 760.0, _view.center.x + 900.0, true)
@@ -109,26 +117,31 @@ func _town(town: TownStreet) -> void:
 			Color("#121a162c"), Color("#121a1640")]))
 	_canvas.draw_texture_rect(town.get_texture(), Rect2(Vector2.ZERO, SIZE), false)
 
-func _town_ground(gate: Vector2) -> void:
+func _town_ground(gate: Vector2, rehearsal_layout: bool) -> void:
 	var north := PackedVector2Array()
 	var south := PackedVector2Array()
 	var outside_north := PackedVector2Array()
 	var outside_south := PackedVector2Array()
 	var gutter_colors := PackedColorArray()
 	var paving_colors := PackedColorArray()
-	for index in range(33):
+	for index in range(85 if rehearsal_layout else 33):
 		var dx := -264.0 + index * 41.0
 		var x := gate.x + dx
-		var y := Escort.trail_y(x)
+		var y := Rehearsal.street_y(x) if rehearsal_layout and x > gate.x else Escort.trail_y(x)
 		var half := lerpf(63.0, 114.0, smoothstep(-48.0, 242.0, dx)) + 7.0 * sin(index * 1.73)
 		# The south row opens onto a wider forecourt carved out of the same street.
 		var court := smoothstep(139.0, 292.0, dx) * (1.0 - smoothstep(630.0, 840.0, dx))
-		var south_y := y + half + 187.0 * court
+		var square := smoothstep(490.0, 1030.0, dx) * (1.0 - smoothstep(1360.0, 1700.0, dx))
+		var last_square := smoothstep(2490.0, 2740.0, dx) * (1.0 - smoothstep(3090.0, 3190.0, dx))
+		var south_y := y + half + (maxf(333.0 * court, maxf(210.0 * square, 244.0 * last_square)) if rehearsal_layout else 187.0 * court)
 		north.append(_view.to_screen(Vector2(x, y - half)))
 		south.append(_view.to_screen(Vector2(x, south_y)))
 		outside_north.append(_view.to_screen(Vector2(x, y - half - 34.0)))
 		outside_south.append(_view.to_screen(Vector2(x, south_y + 36.0 + 24.0 * court)))
-		paving_colors.append(Color(0.74, 0.79, 0.65, smoothstep(-264.0, -100.0, dx)))
+		var opacity := smoothstep(-264.0, -100.0, dx)
+		if rehearsal_layout:
+			opacity *= 1.0 - smoothstep(3070.0, 3180.0, dx)
+		paving_colors.append(Color(0.74, 0.79, 0.65, opacity))
 		gutter_colors.append(Color(0.65, 0.73, 0.60, 0.0))
 	for pair in [[outside_north, north], [outside_south, south]]:
 		var inner: PackedVector2Array = pair[1].duplicate()
@@ -260,18 +273,30 @@ func traveler(escort: Escort, time: float, moving: bool) -> void:
 	var flash := 0.63 if time < escort.protected_until and int(time * 21.0) % 2 == 0 else 0.0
 	_wayfarer(foot, scale_factor, stride, flash)
 
-func _wayfarer(foot: Vector2, scale_factor: float, stride: float, flash: float) -> void:
+func rehearsal_wayfarer(world: Vector2, stride: float, playing: bool, strike: float, bow: float, facing: float) -> void:
+	var foot := _view.to_screen(world)
+	var scale_factor := _view.scale_at(world)
+	_canvas.draw_set_transform(foot, 0, Vector2(1, 0.46) * scale_factor)
+	_canvas.draw_circle(Vector2.ZERO, 23.0, Color("#071711c2"), true, -1, true)
+	_canvas.draw_set_transform(Vector2.ZERO)
+	if playing:
+		draw_case(_canvas, foot + Vector2(-25, -10) * scale_factor, 0.105 * scale_factor)
+	_wayfarer(foot, scale_factor, stride, 0.0, playing, strike, bow, facing)
+
+func _wayfarer(foot: Vector2, scale_factor: float, stride: float, flash: float,
+		playing := false, strike := 0.0, bow := 0.0, facing := 1.0) -> void:
 	var ink := Color("#2a2421")
 	var hurt := Color("#ffb390")
 	var robe := Color("#a96132").lerp(hurt, flash)
 	var fold := Color("#cd8a4b").lerp(hurt, flash)
-	_canvas.draw_set_transform(foot, 0, Vector2.ONE * scale_factor)
+	var orientation := Vector2(facing, 1.0) * scale_factor
+	_canvas.draw_set_transform(foot, 0, orientation)
 	for side in [-1.0, 1.0]:
 		var boot := Vector2(side * (6.0 + stride * 2.9), -1.6 - maxf(0, side * stride) * 2.0)
 		_canvas.draw_line(Vector2(side * 4.0, -11.0), boot, Color("#373637"), 4.6, true)
 		_canvas.draw_line(boot - Vector2(2, 0), boot + Vector2(3.4, 0), ink, 3.2, true)
-	var body := foot - Vector2(0, absf(stride) * 1.2 * scale_factor)
-	_canvas.draw_set_transform(body, 0, Vector2.ONE * scale_factor)
+	var body := foot + Vector2(facing * bow * 3.0, bow * 6.0 - absf(stride) * 1.2) * scale_factor
+	_canvas.draw_set_transform(body, 0, orientation)
 	var hem := stride * 2.0
 	_paper(ink, [Vector2(-11, -27), Vector2(6, -26), Vector2(13, -9),
 		Vector2(6 + hem, -4), Vector2(-4, -7), Vector2(-14 + hem, -5), Vector2(-16, -11)])
@@ -287,10 +312,18 @@ func _wayfarer(foot: Vector2, scale_factor: float, stride: float, flash: float) 
 	_paper(Color("#c29254").lerp(hurt, flash), [Vector2(-13, -35), Vector2(-4, -41), Vector2(3, -42),
 		Vector2(16, -37), Vector2(11, -35)])
 	_canvas.draw_line(Vector2(-12, -35), Vector2(14, -36), Color("#e2bb78"), 1.2, true)
+	if playing:
+		var opening := (1.0 - strike) * 5.0
+		_canvas.draw_line(Vector2(3, -23), Vector2(12, -17), skin, 4.0, true)
+		_canvas.draw_line(Vector2(-9, -19), Vector2(7 - opening, -13), skin, 4.0, true)
+		_canvas.draw_line(Vector2(10, -22), Vector2(16, -11), Color("#693628"), 4.5, true)
+		_canvas.draw_line(Vector2(7 - opening, -20), Vector2(12 - opening, -11), Color("#c18b55"), 3.5, true)
+		_canvas.draw_set_transform(Vector2.ZERO)
+		return
 	var hand := Vector2(16, -17 + stride * 1.5)
 	_canvas.draw_line(Vector2(5, -23), hand, Color("#dbc396").lerp(hurt, flash), 5.0, true)
-	draw_case(_canvas, body + (hand + Vector2(0.8, 0)) * scale_factor, 0.105 * scale_factor, stride * 0.16)
-	_canvas.draw_circle(body + hand * scale_factor, 2.3 * scale_factor, skin, true, -1, true)
+	draw_case(_canvas, body + (hand + Vector2(0.8, 0)) * orientation, 0.105 * scale_factor, facing * stride * 0.16)
+	_canvas.draw_circle(body + hand * orientation, 2.3 * scale_factor, skin, true, -1, true)
 
 func _paper(tone: Color, points: Array[Vector2]) -> void:
 	_canvas.draw_colored_polygon(PackedVector2Array(points), tone)

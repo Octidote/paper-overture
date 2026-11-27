@@ -125,6 +125,42 @@ def chapter_transition(time):
     return floor
 
 
+def rehearsal_clapper(time):
+    frame = round(time * RATE)
+    snap = (grain(frame) - 0.48 * grain(frame - 1)) * math.exp(-time * 112)
+    wood = sum(sine(mode, time) * gain for mode, gain in ((760, 0.23), (1296, 0.16), (2123, 0.08)))
+    return 0.31 * snap + wood * math.exp(-time * 63)
+
+
+def rehearsal_drum(time):
+    frame = round(time * RATE)
+    skin = sine(75, time) + 0.31 * sine(121, time) + 0.15 * sine(188, time)
+    mallet = grain(frame) * math.exp(-time * 115)
+    return 0.56 * skin * math.exp(-time * 12) + 0.20 * mallet
+
+
+def rehearsal_reed(time):
+    frequency = 293.665
+    envelope = min(1.0, time / 0.036) * math.exp(-time * 6.0) * min(1.0, (0.49 - time) / 0.06)
+    buzz = sum(gain * sine(frequency * harmonic, time) for harmonic, gain in ((1, 0.37), (2, 0.18), (3, 0.21), (5, 0.1), (7, 0.045)))
+    return buzz * envelope
+
+
+def rehearsal_bell(time):
+    return sum(
+        gain * sine(293.665 * mode, time) * math.exp(-time * decay)
+        for mode, gain, decay in ((1, 0.48, 6.5), (2.01, 0.13, 10), (2.67, 0.15, 12), (3.82, 0.07, 19))
+    )
+
+
+def write_rehearsal():
+    write_clip("rehearsal-clapper", 0.14, rehearsal_clapper)
+    write_clip("rehearsal-drum", 0.46, rehearsal_drum)
+    write_clip("rehearsal-pipa", 0.48, lambda time: 0.75 * pluck(time, 293.665))
+    write_clip("rehearsal-suona", 0.49, rehearsal_reed)
+    write_clip("rehearsal-bells", 0.73, rehearsal_bell)
+
+
 def write_clip(name, seconds, source):
     total = round(RATE * seconds)
     samples = array("h")
@@ -143,7 +179,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--impact-only", action="store_true")
     parser.add_argument("--transition-only", action="store_true")
+    parser.add_argument("--rehearsal-only", action="store_true")
     args = parser.parse_args()
+    if args.rehearsal_only:
+        write_rehearsal()
+        raise SystemExit(0)
     if not args.impact_only and not args.transition_only:
         write_clip("backing", 15.0, backing)
         write_clip("pipa", 0.44, pipa)
@@ -151,6 +191,7 @@ if __name__ == "__main__":
         write_clip("bells", 0.78, bells)
         write_clip("ensemble", 0.45, lambda t: 0.70 * bells(t) + 0.44 * drum(t, True))
         write_clip("impact", 0.16, lambda t: 0.34 * drum(t, False))
+        write_rehearsal()
     if not args.transition_only:
         write_clip("paper-hit", 0.092, paper_hit)
         write_clip("paper-beat", 0.148, paper_beat)

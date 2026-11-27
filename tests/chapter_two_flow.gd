@@ -72,7 +72,12 @@ func _run() -> void:
 	await _play(true, "checkpoint-")
 	_check(stage.model.state == Model.State.WON, "Bridge retry continues all the way into the town")
 	await _frame("checkpoint-victory")
+	_click_button("下一关")
+	_check(stage.rehearsal != null and stage.rehearsal.stop == 0 and not stage.rehearsal.recruited,
+		"Winning chapter two can continue directly into chapter three with the traveler")
+	stage._pause()
 	_click_button("返回主菜单")
+	_click_button("结束本局")
 	_check(stage.model.escort == null and stage.model.state == Model.State.READY, "Returning restores the main menu")
 	stage._stop_audio()
 	await create_timer(0.10).timeout

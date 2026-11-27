@@ -8,6 +8,7 @@ const ImpactAudio = preload("res://impact_audio.gd")
 const Tutorial = preload("res://tutorial.gd")
 const ChapterTransition = preload("res://chapter_transition.gd")
 const Escort = preload("res://escort_run.gd")
+const Rehearsal = preload("res://town_rehearsal.gd")
 const PlayerSettings = preload("res://player_settings.gd")
 const CHEST_UI = preload("res://assets/chest-interface.png")
 const OPERA_UI = preload("res://assets/opera-ui.png")
@@ -33,8 +34,12 @@ const FOLD := Color("#ab8055a6")
 const PLAYBILL_TONE := Color(0.95, 0.94, 0.93)
 const STORY_TITLE := "第一关 · 戏箱初开"
 const CHAPTER_TWO_TITLE := "第二关 · 林间送箱"
-const CHAPTER_ART := ["res://assets/chapter-preview-chest.jpg", "res://assets/chapter-preview-forest.jpg"]
-const CHAPTER_GOALS := ["学会用三件乐器出招，守住台心灯火。", "穿过松径和溪桥，护送旅人进镇。"]
+const CHAPTER_THREE_TITLE := "第三关 · 街巷接奏"
+const CHAPTER_TITLES := [STORY_TITLE, CHAPTER_TWO_TITLE, CHAPTER_THREE_TITLE]
+const CHAPTER_ART := ["res://assets/chapter-preview-chest.jpg", "res://assets/chapter-preview-forest.jpg",
+	"res://assets/chapter-preview-rehearsal.jpg"]
+const CHAPTER_GOALS := ["学会三件乐器，守住戏台灯火。", "过松径与溪桥，护送旅人进镇。", "给同伴留拍，邀堂鼓手入班。"]
+const REHEARSAL_PITCHES := [0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 0.0, 12.0]
 
 enum Mode { TRIAL, STORY }
 enum ChapterView { NONE, TRANSITION }
@@ -54,6 +59,12 @@ var chapter_view := ChapterView.NONE
 var chapter_suspended := false
 var chapter_audio: AudioStreamPlayer
 var escort_audio: AudioStreamPlayer
+var rehearsal: Rehearsal
+var rehearsal_audio: Array[AudioStreamPlayer] = []
+var rehearsal_panel: Panel
+var rehearsal_heading: Label
+var rehearsal_hint: Label
+var rehearsal_action: Button
 var _seal_paper := _atlas_piece(OPERA_UI, VERMILION_ART)
 var _jade_paper := _atlas_piece(OPERA_UI, JADE_ART)
 var _playbill_paper := _atlas_piece(OPERA_UI, PLAYBILL_ART)
@@ -243,6 +254,12 @@ func _build_hud() -> void:
 	lesson_heading = _label(lesson_sign, "", Rect2(13, 7, 442, 25), 15, VERMILION, true, true)
 	_rect(lesson_sign, Rect2(28, 32, 412, 1), Color("#a56c4055"))
 	lesson_instruction = _label(lesson_sign, "", Rect2(12, 34, 444, 26), 18, INK, true)
+	rehearsal_panel = _paper_sheet(hud, Rect2(318, 105, 614, 153))
+	rehearsal_panel.draw.connect(_draw_rehearsal_chart)
+	rehearsal_heading = _label(rehearsal_panel, "", Rect2(18, 8, 578, 33), 24, VERMILION, true, true)
+	rehearsal_hint = _label(rehearsal_panel, "", Rect2(18, 112, 578, 28), 17, INK, true)
+	rehearsal_action = _menu_button(hud, "试奏", Rect2(529, 183, 192, 46), _interact_rehearsal)
+	rehearsal_action.focus_mode = Control.FOCUS_NONE
 	_build_instrument_plaques()
 	hud.add_child(cover)
 	cover.size = SIZE
@@ -305,10 +322,13 @@ func _build_audio() -> void:
 	lamp_audio = _clip("impact", -8.0, 2)
 	chapter_audio = _clip("chapter-transition", -3.0, 1)
 	escort_audio = _clip("wood-chain", -7.0, 1)
+	for pair in [["rehearsal-pipa", -1.0], ["rehearsal-suona", -6.0], ["rehearsal-bells", -5.0],
+		["rehearsal-clapper", -9.0], ["rehearsal-drum", -6.0]]:
+		rehearsal_audio.append(_clip(pair[0], pair[1], 2))
 	add_child(impact_audio)
 
 func _drum_resume() -> void:
-	if muted or paused or showing_settings:
+	if muted or paused or showing_settings or rehearsal != null:
 		return
 	var delay := clampf(AudioServer.get_time_to_next_mix() + AudioServer.get_output_latency(), 0.0, 0.16)
 	drum.play(fposmod(model.phase + accumulator + delay, 15.0))
@@ -316,8 +336,9 @@ func _drum_resume() -> void:
 func _stop_audio() -> void:
 	drum.stop()
 	chapter_audio.stop()
-	for player in action_audio + [echo_audio, lamp_audio, escort_audio]:
+	for player in action_audio + rehearsal_audio + [echo_audio, lamp_audio, escort_audio]:
 		player.stop()
+		player.stream_paused = false
 	impact_audio.stop()
 
 func _toggle_sound() -> void:
@@ -383,14 +404,14 @@ func _load_story_progress() -> void:
 		return
 	var cleared: Variant = config.get_value("story", "cleared_chapters", [])
 	if cleared is Array:
-		for chapter in [1, 2]:
+		for chapter in range(1, CHAPTER_TITLES.size() + 1):
 			if chapter in cleared:
 				_chapter_cleared.append(chapter)
 
 func _record_story_clear() -> void:
 	if mode != Mode.STORY or model.state != Model.State.WON:
 		return
-	var chapter := 2 if model.escort != null else 1
+	var chapter := 3 if rehearsal != null else 2 if model.escort != null else 1
 	if chapter in _chapter_cleared:
 		return
 	_chapter_cleared.append(chapter)
@@ -417,7 +438,9 @@ func _new_round() -> void:
 func _reset_run(keep_transition := false) -> void:
 	if not keep_transition:
 		_stop_audio()
-	if model.escort != null:
+	if model.escort != null or rehearsal != null:
+		rehearsal = null
+		arena.rehearsal = null
 		arena.use_forest(false)
 		arena.position = STAGE_AT
 		arena.scale = Vector2.ONE * STAGE_SCALE
@@ -449,7 +472,7 @@ func _begin_run() -> void:
 		_drum_resume()
 	_redraw_cover()
 	_update_hud()
-	arena.acting = _live()
+	arena.acting = _live() and rehearsal == null
 	arena.queue_redraw()
 
 func _open_story() -> void:
@@ -465,10 +488,10 @@ func _toggle_chapters() -> void:
 func _start_selected_chapter() -> void:
 	if not showing_chapters:
 		return
-	if _chapter_pick == 0:
-		_open_story()
-	else:
-		_start_escort(false)
+	match _chapter_pick:
+		0: _open_story()
+		1: _start_escort(false)
+		2: _start_rehearsal()
 
 func _start_tutorial() -> void:
 	story_intro = false
@@ -494,6 +517,23 @@ func _prepare_escort(from_bridge: bool, keep_transition := false) -> void:
 	arena.transform = Transform2D.IDENTITY
 	arena.acting = false
 
+func _start_rehearsal() -> void:
+	_reset_run()
+	mode = Mode.STORY
+	rehearsal = Rehearsal.new()
+	model.state = Model.State.FIGHT
+	model.position = rehearsal.position
+	model.aim = rehearsal.direction
+	arena.rehearsal = rehearsal
+	arena.use_forest(true)
+	arena.transform = Transform2D.IDENTITY
+	_begin_run()
+
+func _interact_rehearsal() -> void:
+	if rehearsal != null and _live() and rehearsal.interact():
+		_reset_clock()
+		_update_hud()
+
 func _return_menu() -> void:
 	_reset_run()
 	_begin_run()
@@ -501,6 +541,8 @@ func _return_menu() -> void:
 func _retry_result() -> void:
 	if mode == Mode.TRIAL:
 		_new_round()
+	elif rehearsal != null:
+		_start_rehearsal()
 	elif model.escort != null:
 		_start_escort(model.state == Model.State.LOST and model.escort.checkpoint)
 	elif model.state == Model.State.LOST:
@@ -621,7 +663,12 @@ func _pause() -> void:
 	if model.state not in [Model.State.PREPARE, Model.State.FIGHT]:
 		return
 	paused = not paused
-	_stop_audio()
+	if rehearsal == null:
+		_stop_audio()
+	else:
+		for voice in rehearsal_audio:
+			if voice.playing:
+				voice.stream_paused = paused
 	_reset_clock()
 	if not paused:
 		_drum_resume()
@@ -699,32 +746,37 @@ func _chapter_select_cover() -> void:
 	_paper_sheet(cover_copy, Rect2(135, 89, 980, 602))
 	_fold_corner(cover_copy, Vector2(1111, 93), 27.0, FOLD)
 	_label(cover_copy, "剧情选关", Rect2(182, 125, 600, 73), 46, INK, false, true)
-	_label(cover_copy, "已通关 %d / 2" % _chapter_cleared.size(), Rect2(924, 151, 140, 30), 17, INK, true)
+	_label(cover_copy, "已通关 %d / %d" % [_chapter_cleared.size(), CHAPTER_TITLES.size()], Rect2(924, 151, 140, 30), 17, INK, true)
 	_rect(cover_copy, Rect2(182, 208, 886, 1), Color("#97513971"))
-	for index in range(2):
-		var area := Rect2(182 + 455 * index, 234, 431, 324)
+	for index in range(CHAPTER_TITLES.size()):
+		var area := Rect2(182 + 300 * index, 234, 286, 324)
 		var card := _button(cover_copy, "", area, _pick_chapter.bind(index))
 		card.name = "ChapterCard%d" % (index + 1)
 		card.focus_mode = Control.FOCUS_ALL
-		card.tooltip_text = [STORY_TITLE, CHAPTER_TWO_TITLE][index]
+		card.tooltip_text = CHAPTER_TITLES[index]
 		card.focus_entered.connect(_pick_chapter.bind(index))
 		var photo := TextureRect.new()
 		photo.texture = load(CHAPTER_ART[index])
 		photo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		photo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		photo.position = Vector2(9, 9)
-		photo.size = Vector2(413, 203)
+		photo.size = Vector2(268, 191)
 		photo.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		card.add_child(photo)
 		var cleared := _chapter_cleared.has(index + 1)
-		_rect(card, Rect2(314, 22, 94, 30), Color("#2a4637ed") if cleared else Color("#24251de6"))
-		_label(card, "已通关" if cleared else "未通关", Rect2(314, 22, 94, 30), 15, PAPER, true)
-		_label(card, [STORY_TITLE, CHAPTER_TWO_TITLE][index], Rect2(21, 224, 386, 42), 26, INK, false, true)
-		_label(card, CHAPTER_GOALS[index], Rect2(22, 276, 386, 26), 17, INK)
+		_rect(card, Rect2(177, 22, 85, 30), Color("#2a4637ed") if cleared else Color("#24251de6"))
+		_label(card, "已通关" if cleared else "未通关", Rect2(177, 22, 85, 30), 15, PAPER, true)
+		_label(card, CHAPTER_TITLES[index], Rect2(18, 217, 250, 40), 23, INK, false, true)
+		var goal := _label(card, "", Rect2(18, 264, 250, 48), 17, INK)
+		goal.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
+		goal.text = CHAPTER_GOALS[index]
 		_chapter_cards.append(card)
 	var back := _menu_button(cover_copy, "返回", Rect2(182, 599, 156, 50), _toggle_chapters)
 	var start := _menu_button(cover_copy, "开始关卡", Rect2(849, 599, 219, 50), _start_selected_chapter)
-	_link_menu_focus([_chapter_cards[0], _chapter_cards[1], start, back])
+	var navigation: Array[Control] = []
+	navigation.append_array(_chapter_cards)
+	navigation.append_array([start, back])
+	_link_menu_focus(navigation)
 	_pick_chapter(_chapter_pick)
 	_focus_menu_button.call_deferred(_chapter_cards[_chapter_pick])
 
@@ -840,6 +892,9 @@ func _focus_menu_button(button: Variant) -> void:
 		button.grab_focus()
 
 func _result_cover() -> void:
+	if rehearsal != null:
+		_rehearsal_result_cover()
+		return
 	var won := model.state == Model.State.WON
 	var story := mode == Mode.STORY
 	var second := model.escort != null
@@ -849,7 +904,7 @@ func _result_cover() -> void:
 	var title := ("护送成功" if won else "旅人遇险") if second else ("守台成功" if won else "灯火全灭")
 	_label(cover_copy, title, Rect2(155, 107, 650, 79), 46, INK, true, true)
 	if story and won:
-		var line := "旅人拎着戏箱，平安进了镇。" if second else "纸妖退回戏箱，这一场守住了。"
+		var line := "进了镇，旅人决定留下来搭班。" if second else "纸妖退回戏箱，这一场守住了。"
 		_label(cover_copy, line, Rect2(160, 177, 640, 29), 19, INK, true)
 	elif second and model.escort.checkpoint:
 		_label(cover_copy, "可从溪桥后的石灯旁继续。", Rect2(160, 177, 640, 29), 19, INK, true)
@@ -866,8 +921,9 @@ func _result_cover() -> void:
 	var retry_text := ("重玩第一关" if won else "重试实战") if story else "再来一局"
 	if second:
 		retry_text = "重玩第二关" if won else ("从桥后重试" if model.escort.checkpoint else "重试第二关")
-	if story and won and not second:
-		var next := _menu_button(cover_copy, "下一关", Rect2(390, 350, 180, 51), _next_chapter)
+	if story and won:
+		var next_action := _start_rehearsal if second else _next_chapter
+		var next := _menu_button(cover_copy, "下一关", Rect2(390, 350, 180, 51), next_action)
 		_menu_button(cover_copy, retry_text, Rect2(205, 350, 170, 51), _retry_result)
 		_menu_button(cover_copy, "返回主菜单", Rect2(585, 350, 170, 51), _return_menu)
 		_focus_menu_button.call_deferred(next)
@@ -875,6 +931,18 @@ func _result_cover() -> void:
 	var retry := _menu_button(cover_copy, retry_text, Rect2(279, 359, 192, 51), _retry_result)
 	_menu_button(cover_copy, "返回主菜单", Rect2(489, 359, 192, 51), _return_menu)
 	_focus_menu_button.call_deferred(retry)
+
+func _rehearsal_result_cover() -> void:
+	_paper_sheet(cover_copy, Rect2(134, 85, 692, 378))
+	_fold_corner(cover_copy, Vector2(822, 89), 23.0, FOLD)
+	_label(cover_copy, "三人初试奏", Rect2(155, 124, 650, 70), 49, INK, true, true)
+	_label(cover_copy, "堂鼓手决定和你们一起走。", Rect2(162, 199, 636, 34), 21, INK, true)
+	_rect(cover_copy, Rect2(197, 245, 566, 1), Color("#97513971"))
+	_label(cover_copy, "乐师  ·  旅人  ·  堂鼓手", Rect2(197, 262, 566, 54), 22, VERMILION, true, true)
+	var replay := _menu_button(cover_copy, "重玩第三关", Rect2(279, 359, 192, 51), _retry_result)
+	var back := _menu_button(cover_copy, "返回主菜单", Rect2(489, 359, 192, 51), _return_menu)
+	_link_menu_focus([replay, back])
+	_focus_menu_button.call_deferred(replay)
 
 func _fold_corner(parent: Control, top_right: Vector2, width: float, tint: Color) -> void:
 	var fold := Polygon2D.new()
@@ -1096,9 +1164,10 @@ func _update_hud() -> void:
 	var wave_info := model.wave_data()
 	var learning := tutorial != null
 	var second := model.escort != null
+	var third := rehearsal != null
 	wave_heading.visible = not story_intro
-	wave_heading.text = CHAPTER_TWO_TITLE if second else STORY_TITLE if learning else wave_info.title
-	wave_counter.visible = not story_intro and not learning and not second
+	wave_heading.text = CHAPTER_THREE_TITLE if third else CHAPTER_TWO_TITLE if second else STORY_TITLE if learning else wave_info.title
+	wave_counter.visible = not story_intro and not learning and not second and not third
 	wave_counter.text = "%d/%d" % [model.wave + 1, model.wave_count()]
 	lamp_label.text = "灯火  %d/3%s" % [model.lamps, "  ·  护灯" if model.shield else ""]
 	score_label.text = "分数  %04d" % model.score
@@ -1107,18 +1176,30 @@ func _update_hud() -> void:
 		score_label.text = "行程  %d%%" % floori(100.0 * model.escort.traveler.x / Escort.GATE)
 	lamp_label.visible = not story_intro and not learning and not model.practicing
 	score_label.visible = not story_intro and not learning and not model.practicing
+	if third:
+		lamp_label.text = "戏班  %d 人" % (3 if rehearsal.recruited else 2)
+		score_label.hide()
 	hints.text = wave_info.hint
 	var live := _live()
 	hints.visible = live and not learning and not second and model.state == Model.State.PREPARE and not hints.text.is_empty()
-	lesson_sign.visible = live and (learning or second)
+	var streets := live and third and rehearsal.state == Rehearsal.State.STREET
+	lesson_sign.visible = live and (learning or second or streets)
 	if lesson_sign.visible and learning:
 		lesson_heading.text = "%d/%d · %s" % [tutorial.step + 1, Tutorial.STEPS.size(), Tutorial.STEP_TITLES[tutorial.step]]
 		lesson_instruction.text = _lesson_instruction()
 	elif lesson_sign.visible and second:
 		_update_escort_sign()
+	elif streets:
+		lesson_heading.text = "%s · %s" % [Rehearsal.NAMES[rehearsal.stop], ["认拍", "邀鼓", "试奏"][rehearsal.stop]]
+		var directions := ["往前走，到茶铺和旅人对一段拍子。", "到客栈，用一段接奏邀堂鼓手入班。", "带两位同伴到街口灯棚。"]
+		lesson_instruction.text = "按 Enter 或点击试奏" if rehearsal.can_interact() else directions[rehearsal.stop]
+		if rehearsal.time < rehearsal.message_until:
+			lesson_instruction.text = rehearsal.message
+	_update_rehearsal_ui(live and third, streets)
 	arena.show_practice_marker = live and learning and tutorial.step == Tutorial.Step.MOVE
 	for index in range(transfer.size()):
 		var card := transfer[index]
+		card.visible = not third or (live and rehearsal.state in [Rehearsal.State.STREET, Rehearsal.State.DEMO, Rehearsal.State.RESPONSE])
 		var selected := model.equipped == index
 		var face := transfer_faces[index]
 		face.position.y = (-4.0 if selected else 0.0) + (2.0 if card.is_pressed() else 0.0)
@@ -1130,6 +1211,61 @@ func _update_hud() -> void:
 		transfer_progress[index].size.x = 71.0 * value
 	feedback_label.text = feedback if model.time < feedback_end else ""
 	hud.queue_redraw()
+
+func _update_rehearsal_ui(active: bool, streets: bool) -> void:
+	rehearsal_action.visible = streets and rehearsal.can_interact()
+	rehearsal_panel.visible = active and rehearsal.is_playing()
+	if not rehearsal_panel.visible:
+		return
+	rehearsal_panel.position.y = 575.0 if rehearsal.stop == 2 else 105.0
+	match rehearsal.state:
+		Rehearsal.State.DEMO:
+			rehearsal_heading.text = "先听一遍"
+			rehearsal_hint.text = "记住同伴的拍子。写着「接」的铜珠留给你。"
+		Rehearsal.State.RESPONSE:
+			rehearsal_heading.text = "给空拍接一个音"
+			rehearsal_hint.text = "铜珠亮起时点左键，或按 %s。" % preferences.key_label(4)
+			if rehearsal.time < rehearsal.message_until:
+				rehearsal_hint.text = rehearsal.message
+		Rehearsal.State.COUNT_IN:
+			rehearsal_heading.text = "四拍起奏"
+			rehearsal_hint.text = "跟着旅人的拍板数四拍。"
+		Rehearsal.State.PERFORMANCE:
+			rehearsal_heading.text = "街口试奏"
+			rehearsal_hint.text = "第 %d 遍 · 听三人奏出刚排好的乐句" % (1 + mini(1, floori(rehearsal.clock / Model.BEAT / 8.0)))
+	rehearsal_panel.queue_redraw()
+
+func _draw_rehearsal_chart() -> void:
+	if rehearsal == null or not rehearsal.is_playing():
+		return
+	var count_in := rehearsal.state == Rehearsal.State.COUNT_IN
+	var beats := [Rehearsal.Voice.CLAPPER, Rehearsal.Voice.CLAPPER, Rehearsal.Voice.CLAPPER, Rehearsal.Voice.CLAPPER] if count_in else rehearsal.chart()
+	var elapsed := rehearsal.clock + accumulator
+	var nearest := roundi(elapsed / Model.BEAT)
+	var active_slot := posmod(nearest, beats.size()) if nearest >= 0 and Model.beat_near(elapsed) else -1
+	var gap := 62.0 if beats.size() == 8 else 77.0
+	var first := 307.0 - gap * (beats.size() - 1) * 0.5
+	var center := Vector2(first, 77)
+	rehearsal_panel.draw_line(center, center + Vector2(gap * (beats.size() - 1), 0), Color("#a67d59"), 2.0, true)
+	var cursor_beat := fposmod(elapsed / Model.BEAT, float(beats.size()))
+	if elapsed >= 0.0 and cursor_beat <= float(beats.size() - 1):
+		rehearsal_panel.draw_circle(Vector2(first + gap * cursor_beat, 46), 3.6, VERMILION, true, -1, true)
+	for slot in range(beats.size()):
+		var mark := center + Vector2(slot * gap, 0.0)
+		var voice: int = beats[slot]
+		if not count_in and rehearsal.picks.has(slot):
+			voice = rehearsal.picks[slot]
+		var bright := active_slot == slot
+		var tone: Color = [Color("#356452"), Color("#934932"), Color("#58516a"), Color("#704f32"), Color("#914f37"), Color("#a6967a"), Color("#c1894e")][voice]
+		var caption: String = ["琵", "唢", "钟", "板", "鼓", "休", "接"][voice]
+		var rim := Color("#915b30") if voice == Rehearsal.Voice.OPEN else Color("#39261c")
+		if bright:
+			rehearsal_panel.draw_circle(mark, 28, Color("#fff7c2"), true, -1, true)
+		rehearsal_panel.draw_circle(mark + Vector2(0, 2), 23, rim, true, -1, true)
+		rehearsal_panel.draw_circle(mark, 21, tone.lightened(0.19) if bright else tone, true, -1, true)
+		var width := font_main.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 20).x
+		rehearsal_panel.draw_string(font_main, mark + Vector2(-width * 0.5, 7), caption,
+			HORIZONTAL_ALIGNMENT_LEFT, -1.0, 20, INK if voice >= Rehearsal.Voice.REST else PAPER)
 
 func _lesson_instruction() -> String:
 	match tutorial.step:
@@ -1177,6 +1313,9 @@ func _process(delta: float) -> void:
 	if chapter_view != ChapterView.NONE:
 		if chapter_view == ChapterView.TRANSITION:
 			_advance_chapter(delta)
+		return
+	if rehearsal != null:
+		_process_rehearsal(delta)
 		return
 	var was_live := _live()
 	if was_live:
@@ -1233,6 +1372,38 @@ func _process(delta: float) -> void:
 	queue_redraw()
 	arena.queue_redraw()
 
+func _process_rehearsal(delta: float) -> void:
+	if not _live():
+		return
+	last_tick_usec = Time.get_ticks_usec()
+	accumulator += minf(delta, 0.10)
+	var movement := preferences.movement()
+	while accumulator >= Model.STEP and rehearsal.state != Rehearsal.State.WON:
+		rehearsal.tick(Model.STEP, movement)
+		accumulator -= Model.STEP
+	model.position = rehearsal.position
+	model.time = rehearsal.time
+	model.aim = rehearsal.direction
+	arena.beat_clock = rehearsal.clock + accumulator
+	arena.acting = rehearsal.is_playing() and rehearsal.clock >= 0.0
+	arena.follow_traveler(delta)
+	_play_rehearsal_notes(delta)
+	if rehearsal.state == Rehearsal.State.WON:
+		model.state = Model.State.WON
+		_arena_state_changed()
+	_update_hud()
+	queue_redraw()
+	arena.queue_redraw()
+
+func _play_rehearsal_notes(delta: float) -> void:
+	arena.animate_rehearsal_notes(delta)
+	if not muted:
+		for note in rehearsal.notes:
+			var voice := rehearsal_audio[note.x]
+			voice.pitch_scale = pow(2.0, REHEARSAL_PITCHES[note.y] / 12.0) if note.x < Rehearsal.Voice.CLAPPER else 1.0
+			voice.play()
+	rehearsal.notes.clear()
+
 func _escort_feedback(kind: String) -> void:
 	match kind:
 		"escort_guard":
@@ -1262,6 +1433,10 @@ func _escort_feedback(kind: String) -> void:
 
 func _attack(direction: Vector2) -> void:
 	var late := clampf((Time.get_ticks_usec() - last_tick_usec) / 1000000.0, 0.0, 0.025)
+	if rehearsal != null:
+		rehearsal.press(model.equipped, accumulator + late)
+		_play_rehearsal_notes(0.0)
+		return
 	var shot := model.cast(direction, accumulator + late)
 	if shot == null:
 		return
@@ -1301,6 +1476,9 @@ func _input(event: InputEvent) -> void:
 			else:
 				_pause()
 			get_viewport().set_input_as_handled()
+		elif rehearsal != null and _live() and key in [KEY_ENTER, KEY_KP_ENTER] and rehearsal.can_interact():
+			_interact_rehearsal()
+			get_viewport().set_input_as_handled()
 		elif not showing_settings and preferences.keys.find(key) >= 5:
 			var index := preferences.keys.find(key) - 5
 			if model.state == Model.State.CHOOSE and starting_view == model.state:
@@ -1313,7 +1491,7 @@ func _input(event: InputEvent) -> void:
 
 func _chapter_navigation(key: int) -> bool:
 	if key in [KEY_LEFT, KEY_RIGHT]:
-		_pick_chapter(0 if key == KEY_LEFT else 1)
+		_pick_chapter(posmod(_chapter_pick + (-1 if key == KEY_LEFT else 1), _chapter_cards.size()))
 		_chapter_cards[_chapter_pick].grab_focus()
 		return true
 	if key in [KEY_SPACE, KEY_ENTER, KEY_KP_ENTER] and _chapter_cards.has(get_viewport().gui_get_focus_owner()):
@@ -1323,6 +1501,9 @@ func _chapter_navigation(key: int) -> bool:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _live() and event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		if rehearsal != null:
+			_attack(model.aim)
+			return
 		var local := (arena.make_input_local(event) as InputEventMouseButton).position
 		var world := arena.aim_point(local)
 		var on_stage := arena.projection.field.has_point(world) if model.escort != null else Rect2(Vector2.ZERO, STAGE_SIZE).has_point(local)
@@ -1338,6 +1519,8 @@ func _draw() -> void:
 
 func _draw_chest_hud() -> void:
 	hud.draw_texture_rect_region(CHEST_UI, Rect2(73, 37, 1104, 54), BEAM_ART, Color(0.78, 0.72, 0.66))
+	if rehearsal != null:
+		return
 	var start := Vector2(415, 64)
 	var length := 290.0
 	var midpoint := start + Vector2(length * 0.5, 0)

@@ -8,6 +8,8 @@ const Escort = preload("res://escort_run.gd")
 const ForestProjection = preload("res://forest_projection.gd")
 const ForestArt = preload("res://forest_art.gd")
 const TownStreet = preload("res://town_street.gd")
+const Rehearsal = preload("res://town_rehearsal.gd")
+const RehearsalArt = preload("res://rehearsal_art.gd")
 const GOLD := Color("#f9cf89")
 const ATTACK_POSE_TIME := 0.21
 const REACTION_TIME := 0.12
@@ -29,6 +31,9 @@ var _paper_waves := PaperWaves.new(self, projection)
 var _forest_view: ForestProjection
 var _forest: ForestArt
 var _town_street: TownStreet
+var rehearsal: Rehearsal
+var _rehearsal_art: RehearsalArt
+var _rehearsal_hits := PackedFloat64Array([-10.0, -10.0])
 var attack_pose: Model.Shot
 var ui_font: Font
 var effects: Array[Dictionary] = []
@@ -51,30 +56,54 @@ func use_forest(enabled: bool) -> void:
 		_forest_view = ForestProjection.new()
 		_forest = ForestArt.new(self, _forest_view)
 		projection = _forest_view
+		if rehearsal != null:
+			_rehearsal_art = RehearsalArt.new(self, _forest_view, ui_font)
+			_rehearsal_hits.fill(-10.0)
 		follow_traveler()
 	else:
 		texture_repeat = CanvasItem.TEXTURE_REPEAT_PARENT_NODE
 		_forest = null
 		_forest_view = null
+		_rehearsal_art = null
 		projection = StageProjection.new()
 	_paper_waves = PaperWaves.new(self, projection)
 
-func follow_traveler() -> void:
+func follow_traveler(delta := 0.0) -> void:
 	if _forest_view == null:
 		return
-	_forest_view.follow(model.escort.traveler)
+	if rehearsal == null:
+		_forest_view.follow(model.escort.traveler)
+	else:
+		var on_stage := rehearsal.stop == 2 and rehearsal.state != Rehearsal.State.STREET
+		var center := rehearsal.position + Vector2(-85 if on_stage else 116, 0)
+		_forest_view.center = _forest_view.center.lerp(center, 1.0 - exp(-7.0 * delta)) if delta > 0.0 else center
 	if _town_street == null and _forest_view.center.x >= Escort.GATE - 1000.0:
 		_town_street = TownStreet.new()
+		_town_street.rehearsal_layout = rehearsal != null
 		add_child(_town_street)
 	if _town_street != null:
 		_town_street.follow(_forest_view)
 
 func aim_point(at: Vector2) -> Vector2:
-	if _forest != null:
+	if model.escort != null:
 		for threat in model.escort.threats.values():
 			if threat.kind == Escort.Kind.CROW and _forest.crow_at(threat, model.time).distance_to(at) < 26.0:
 				return threat.unit.position
 	return projection.to_world(at)
+
+func animate_rehearsal_notes(delta: float) -> void:
+	if attack_pose != null:
+		attack_pose.age += delta
+		if attack_pose.age >= ATTACK_POSE_TIME:
+			attack_pose = null
+	for note in rehearsal.notes:
+		if note.x <= Rehearsal.Voice.BELLS:
+			attack_pose = Model.Shot.new()
+			attack_pose.instrument = note.x
+			attack_pose.direction = rehearsal.direction
+			attack_pose.on_beat = true
+		else:
+			_rehearsal_hits[note.x - Rehearsal.Voice.CLAPPER] = rehearsal.time
 
 func push_event(event: Dictionary) -> void:
 	if event.kind == "echo":
@@ -184,6 +213,9 @@ func _draw_scenery(incoming: PackedVector2Array) -> void:
 	draw_set_transform(Vector2.ZERO)
 
 func _draw() -> void:
+	if rehearsal != null:
+		_draw_rehearsal()
+		return
 	if _forest != null:
 		_draw_escort()
 		return
@@ -237,28 +269,53 @@ func _draw_escort() -> void:
 		{"foot": escort.traveler, "kind": "traveler"}]
 	for threat in escort.threats.values():
 		actors.append({"foot": threat.unit.position, "kind": "threat", "threat": threat})
-	actors.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.foot.y < b.foot.y)
-	var foreground: Array[Dictionary] = []
-	for actor in actors:
-		if _town_street != null and not TownStreet.behind_gate(actor.foot):
-			foreground.append(actor)
-		else:
-			_draw_escort_actor(actor, escort)
-	if _town_street != null and foreground.size() < actors.size():
-		draw_texture_rect(_town_street.gate_texture(), Rect2(Vector2.ZERO, Vector2(TownStreet.FRAME)), false)
-	for actor in foreground:
-		_draw_escort_actor(actor, escort)
+	_draw_depth_group(actors, _draw_escort_actor.bind(escort))
 	for effect in effects:
 		_draw_effect(effect)
 	_forest.foreground()
 	_forest.warnings(escort, model.time)
 	_draw_play_prompt(projection.to_screen(escort.traveler) - Vector2(0, 145))
 
+func _draw_depth_group(actors: Array[Dictionary], paint: Callable) -> void:
+	actors.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.foot.y < b.foot.y)
+	var foreground: Array[Dictionary] = []
+	var draw_gate := _town_street != null and _town_street.gate_in_view()
+	for actor in actors:
+		if draw_gate and not TownStreet.behind_gate(actor.foot):
+			foreground.append(actor)
+		else:
+			paint.call(actor)
+	if draw_gate and foreground.size() < actors.size():
+		draw_texture_rect(_town_street.gate_texture(), Rect2(Vector2.ZERO, Vector2(TownStreet.FRAME)), false)
+	for actor in foreground:
+		paint.call(actor)
+
 func _draw_escort_actor(actor: Dictionary, escort: Escort) -> void:
 	match actor.kind:
 		"player": _draw_player()
 		"traveler": _forest.traveler(escort, model.time, acting and model.state == Model.State.FIGHT and escort.blocked.is_empty())
 		"threat": _forest.enemy(actor.threat, model.time)
+
+func _draw_rehearsal() -> void:
+	_forest.paint(rehearsal.time, _town_street)
+	_rehearsal_art.paint(rehearsal)
+	var actors: Array[Dictionary] = [{"foot": model.position, "kind": -1},
+		{"foot": rehearsal.companions[0], "kind": 0}, {"foot": rehearsal.companions[1], "kind": 1}]
+	_draw_depth_group(actors, _draw_rehearsal_actor)
+	_forest.foreground()
+
+func _draw_rehearsal_actor(actor: Dictionary) -> void:
+	var index: int = actor.kind
+	if index < 0:
+		_draw_player()
+		return
+	var playing := rehearsal.state != Rehearsal.State.STREET
+	var stride := sin(rehearsal.time * 15.4 + index) if rehearsal.companion_moving[index] else 0.0
+	var strike := 1.0 - smoothstep(0.0, 0.23, rehearsal.time - _rehearsal_hits[index])
+	if index == 0:
+		_forest.rehearsal_wayfarer(actor.foot, stride, playing, strike, rehearsal.bow, rehearsal.faces[index])
+	else:
+		_rehearsal_art.drummer(actor.foot, stride, strike, rehearsal.bow, rehearsal.faces[index], playing or not rehearsal.recruited)
 
 func _draw_play_prompt(center: Vector2) -> void:
 	if acting and model.state == Model.State.PREPARE and ui_font != null:
@@ -383,11 +440,16 @@ func _draw_player() -> void:
 	var scale_factor := projection.scale_at(model.position)
 	var at := feet - Vector2(0, 12) * scale_factor
 	var pose := attack_pose
+	var equipped := pose.instrument if rehearsal != null and pose != null else model.equipped
+	if rehearsal != null:
+		at.y += rehearsal.bow * 6.0
+		if rehearsal.moving:
+			at.y -= absf(sin(rehearsal.time * 15.4)) * 2.6
 	var direction: Vector2 = pose.direction if pose != null else model.aim
 	var heading := feet.direction_to(projection.to_screen(model.position + direction * 32.0))
 	var progress := 1.0 if pose == null else clampf(pose.age / ATTACK_POSE_TIME, 0.0, 1.0)
 	var release := 0.0 if pose == null else sin(PI * 0.36 + progress * PI * 0.64)
-	var data := model.instrument(model.equipped)
+	var data := model.instrument(equipped)
 	var tint: Color = data.tint
 	draw_set_transform(feet, 0, Vector2(1.0, 0.46) * scale_factor)
 	draw_circle(Vector2.ZERO, 23.0, Color("#071711c2"))
@@ -400,11 +462,12 @@ func _draw_player() -> void:
 		elif until < 0.24:
 			_floor_arc(model.position, 27.0 + until * 54.0, 0, TAU, 0, Color("#ecc08083"), 1.5)
 	var side := -1.0 if heading.x < 0.0 else 1.0
-	var lean := release * 5.0 if model.equipped == 1 else release * 2.0
+	var lean := release * 5.0 if equipped == 1 else release * 2.0
 	var torso := at + heading * lean * scale_factor
-	if model.equipped == 2:
+	if equipped == 2:
 		torso.y += 3.0 * release * smoothstep(0.08, 0.24, progress) * scale_factor
-	draw_set_transform(torso, side * release * 0.12, Vector2(side, 1.0) * scale_factor)
+	var bow_angle := rehearsal.bow * 0.19 if rehearsal != null else 0.0
+	draw_set_transform(torso, side * (release * 0.12 + bow_angle), Vector2(side, 1.0) * scale_factor)
 	paper(Color("#112b23"), [Vector2(-11, -4), Vector2(7, -4), Vector2(15, 13), Vector2(5, 17), Vector2(-16, 13)])
 	paper(Color("#3e876d"), [Vector2(-9, -7), Vector2(5, -8), Vector2(10, 7), Vector2(13, 11), Vector2(4, 14), Vector2(-15, 10)])
 	paper(Color("#70b08b"), [Vector2(-8, -6), Vector2(2, -7), Vector2(6, 5), Vector2(-1, 10), Vector2(-10, 8)])
@@ -415,7 +478,7 @@ func _draw_player() -> void:
 	draw_line(Vector2(-6, -22), Vector2(6, -23), Color("#ddb17e"), 1.2, true)
 	var pivot := torso + Vector2(side * 5.0, -12.0) * scale_factor + heading * (5.0 + 2.0 * release) * scale_factor
 	var instrument_angle := heading.angle()
-	match model.equipped:
+	match equipped:
 		0:
 			instrument_angle -= side * (0.61 - 0.48 * release)
 			draw_set_transform(pivot + Vector2(0, 9) * scale_factor, instrument_angle, Vector2(1.0, side) * scale_factor)

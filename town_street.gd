@@ -2,6 +2,7 @@ extends SubViewport
 
 const Escort = preload("res://escort_run.gd")
 const Gate = preload("res://town_gate.gd")
+const Rehearsal = preload("res://town_rehearsal.gd")
 const ForestProjection = preload("res://forest_projection.gd")
 const MATERIAL = preload("res://town_material.gdshader")
 const GRAIN = preload("res://assets/escort-terrain.png")
@@ -10,6 +11,7 @@ const FRAME := Vector2i(1250, 780)
 const GATE_LAYER := 2
 
 var footprints: Array[PackedVector2Array] = []
+var rehearsal_layout := false
 var _camera := Camera3D.new()
 var _foreground := SubViewport.new()
 var _foreground_camera := Camera3D.new()
@@ -34,6 +36,9 @@ static func behind_gate(foot: Vector2) -> bool:
 
 func gate_texture() -> ViewportTexture:
 	return _foreground.get_texture()
+
+func gate_in_view() -> bool:
+	return absf(_view_center.x) < 930.0
 
 func _ready() -> void:
 	size = FRAME
@@ -88,8 +93,9 @@ func follow(view: ForestProjection) -> void:
 	var rise := ForestProjection.STRETCH.y
 	_camera.position = target + Vector3(0.0, rise, sqrt(1.0 - rise * rise)) * 1300.0
 	_camera.look_at(target)
-	_foreground_camera.transform = _camera.transform
-	_foreground.render_target_update_mode = UPDATE_ONCE
+	if gate_in_view():
+		_foreground_camera.transform = _camera.transform
+		_foreground.render_target_update_mode = UPDATE_ONCE
 	render_target_update_mode = UPDATE_ONCE
 
 func _paper_material(tone: Color, pattern: int) -> ShaderMaterial:
@@ -130,9 +136,24 @@ func _build() -> void:
 	_house(Vector2(505, -125), 111.0, 79.0, 55.0, 0.0, false)
 	_house(Vector2(656, -205), 136.0, 79.0, 67.0, -0.12, false)
 	_house(Vector2(760, -205), 94.0, 67.0, 51.0, 0.0, false)
-	_house(Vector2(361, 255), 183.0, 103.0, 123.0, PI + 0.26, true)
-	_house(Vector2(529, 247), 143.0, 88.0, 66.0, PI, false)
-	_house(Vector2(654, 249), 107.0, 79.0, 55.0, PI, false)
+	var court := Vector2(0, 157.0) if rehearsal_layout else Vector2.ZERO
+	_house(Vector2(361, 255) + court, 183.0, 103.0, 123.0, PI + 0.26, true)
+	_house(Vector2(529, 247) + court, 143.0, 88.0, 66.0, PI, false)
+	_house(Vector2(654, 249) + court, 107.0, 79.0, 55.0, PI, false)
+	if rehearsal_layout:
+		_build_rehearsal_street()
+
+func _build_rehearsal_street() -> void:
+	var facades := [Vector4(970, 145, 87, 68), Vector4(1140, 164, 107, 109),
+		Vector4(1300, 124, 79, 63), Vector4(1495, 143, 98, 79), Vector4(1660, 138, 92, 63),
+		Vector4(1828, 145, 93, 86), Vector4(2055, 139, 92, 74), Vector4(2212, 133, 96, 66),
+		Vector4(2470, 163, 103, 89), Vector4(2600, 108, 80, 60), Vector4(2800, 157, 90, 89)]
+	for index in range(facades.size()):
+		var shape: Vector4 = facades[index]
+		var near := index in [1, 3, 5, 7, 10]
+		var street_y := Rehearsal.street_y(Escort.GATE + shape.x)
+		var y := street_y + 295.0 if near else street_y - 148.0
+		_house(Vector2(shape.x, y), shape.y, shape.z, shape.w, PI if near else 0.0, index in [1, 4, 8])
 
 func _group(at: Vector2, yaw: float) -> Node3D:
 	var group := Node3D.new()

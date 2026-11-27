@@ -1,0 +1,227 @@
+extends RefCounted
+
+const Model = preload("res://stage_model.gd")
+const Escort = preload("res://escort_run.gd")
+const Gate = preload("res://town_gate.gd")
+
+enum State { STREET, DEMO, RESPONSE, COUNT_IN, PERFORMANCE, BOW, WON }
+enum Voice { PIPA, SUONA, BELLS, CLAPPER, DRUM, REST, OPEN }
+
+const START := Vector2(4621, 14)
+const STREET_START := 4550.0
+const STREET_END := 7525.0
+const VENUES := [Vector2(4732, -6), Vector2(5520, 114), Vector2(7430, 112)]
+const STREET_CURVE := [Vector2(4550, 10), Vector2(4900, 16), Vector2(5170, -33),
+	Vector2(5520, 52), Vector2(5880, 65), Vector2(6280, -32), Vector2(6750, -7),
+	Vector2(7200, 77), Vector2(7525, 79)]
+const NAMES := ["茶铺", "客栈", "灯棚"]
+const CHARTS := [
+	[Voice.CLAPPER, Voice.REST, Voice.CLAPPER, Voice.OPEN],
+	[Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.REST, Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.OPEN],
+]
+const PICKUP_BEATS := 4
+const SET_LENGTH := 16
+const BOW_TIME := 1.55
+const JOIN_RADIUS := 74.0
+const WALK_SPEED := 109.0
+
+var state := State.STREET
+var stop := 0
+var time := 0.0
+var clock := 0.0
+var position := START
+var direction := Vector2.RIGHT
+var companions := [START - Vector2(38, -6), VENUES[1] + Vector2(35, -17)]
+var companion_moving := [false, false]
+var faces := [1.0, -1.0]
+var moving := false
+var recruited := false
+var lanterns := 0
+var picks: Dictionary[int, int] = {}
+var notes: Array[Vector2i] = []
+var message := ""
+var message_until := 0.0
+var bow := 0.0
+
+var _trail: Array[Vector2] = []
+var _idle := 0.0
+var _next_beat := 0
+var _complete_at := INF
+var _last_pick := -1
+
+func _init() -> void:
+	_reset_trail()
+
+static func street_y(x: float) -> float:
+	for index in range(1, STREET_CURVE.size()):
+		var right: Vector2 = STREET_CURVE[index]
+		if x <= right.x:
+			var left: Vector2 = STREET_CURVE[index - 1]
+			return lerpf(left.y, right.y, smoothstep(left.x, right.x, x))
+	return STREET_CURVE[-1].y
+
+func destination() -> Vector2:
+	return VENUES[stop]
+
+func can_interact() -> bool:
+	return state == State.STREET and position.distance_to(destination()) <= JOIN_RADIUS
+
+func chart() -> Array:
+	return CHARTS[0 if stop == 0 else 1]
+
+func is_playing() -> bool:
+	return state in [State.DEMO, State.RESPONSE, State.COUNT_IN, State.PERFORMANCE]
+
+func interact() -> bool:
+	if not can_interact():
+		return false
+	clock = -Model.BEAT
+	_next_beat = 0
+	_complete_at = INF
+	_last_pick = -1
+	moving = false
+	message = ""
+	state = State.DEMO if stop < 2 else State.COUNT_IN
+	return true
+
+func press(instrument: int, fraction: float) -> void:
+	if state != State.RESPONSE or instrument < Voice.PIPA or instrument > Voice.BELLS:
+		return
+	var sample := clock + fraction
+	var beat := roundi(sample / Model.BEAT)
+	var beats := chart()
+	var slot := posmod(beat, beats.size())
+	if beat < 0 or not Model.beat_near(sample):
+		_feedback("等空拍铜珠亮起")
+	elif beats[slot] != Voice.OPEN:
+		_feedback("这一拍休止" if beats[slot] == Voice.REST else "给同伴留一拍")
+	elif picks.has(slot):
+		_feedback("这一拍已经有音")
+	else:
+		picks[slot] = instrument
+		_last_pick = beat
+		notes.append(Vector2i(instrument, slot))
+		_feedback("接上了")
+		if picks.size() == beats.count(Voice.OPEN):
+			_complete_at = (beat - slot + beats.size()) * Model.BEAT
+
+func tick(dt: float, movement: Vector2) -> void:
+	time += dt
+	if state == State.STREET:
+		_walk(dt, movement)
+	elif state == State.BOW:
+		clock += dt
+		bow = sin(PI * clampf(clock / BOW_TIME, 0.0, 1.0))
+		if clock >= BOW_TIME:
+			state = State.WON
+	elif is_playing():
+		_arrange(dt)
+		clock += dt
+		if state == State.RESPONSE and clock >= _complete_at:
+			_advance_stop()
+			return
+		while state != State.BOW and clock >= _next_beat * Model.BEAT:
+			_tick_beat()
+
+func _tick_beat() -> void:
+	if state == State.COUNT_IN:
+		if _next_beat == PICKUP_BEATS:
+			_enter_section(State.PERFORMANCE, PICKUP_BEATS)
+		else:
+			notes.append(Vector2i(Voice.CLAPPER, _next_beat))
+			_next_beat += 1
+		return
+	var beats := chart()
+	if state == State.DEMO and _next_beat == beats.size():
+		_enter_section(State.RESPONSE, beats.size())
+		return
+	if state == State.PERFORMANCE and _next_beat == SET_LENGTH:
+		_enter_section(State.BOW, SET_LENGTH)
+		return
+	var slot := posmod(_next_beat, beats.size())
+	var voice: int = beats[slot]
+	if voice == Voice.CLAPPER or voice == Voice.DRUM:
+		notes.append(Vector2i(voice, slot))
+	elif picks.has(slot) and _last_pick != _next_beat:
+		notes.append(Vector2i(picks[slot], slot))
+	if state == State.PERFORMANCE:
+		lanterns = maxi(lanterns, floori(_next_beat * 0.5) + 1)
+	_next_beat += 1
+
+func _enter_section(next_state: State, count: int) -> void:
+	state = next_state
+	clock -= count * Model.BEAT
+	_next_beat = 0
+	_last_pick = -1
+
+func _advance_stop() -> void:
+	stop += 1
+	state = State.STREET
+	if stop == 1:
+		picks.clear()
+		_feedback("去客栈找堂鼓手")
+	else:
+		recruited = true
+		_feedback("堂鼓手入班了")
+	_reset_trail()
+
+func _feedback(line: String) -> void:
+	message = line
+	message_until = time + (2.2 if state == State.STREET else 0.85)
+
+func _arrange(dt: float) -> void:
+	var at := destination()
+	var player_mark := at + Vector2(0, 31)
+	position = position.move_toward(player_mark, WALK_SPEED * 2.5 * dt)
+	direction = Vector2(1, -0.23)
+	_move_companion(0, at + Vector2(-54, 12), dt, 1.0)
+	if stop >= 1:
+		_move_companion(1, at + Vector2(54, 11), dt, -1.0)
+
+func _walk(dt: float, movement: Vector2) -> void:
+	var next := position + movement.limit_length() * WALK_SPEED * dt
+	next.x = clampf(next.x, STREET_START, STREET_END)
+	var mid := street_y(next.x)
+	var forecourt := smoothstep(4650.0, 4820.0, next.x) * (1.0 - smoothstep(5560.0, 5890.0, next.x))
+	var square := smoothstep(7100.0, 7350.0, next.x)
+	next.y = clampf(next.y, mid - 44.0, mid + 97.0 + 108.0 * forecourt + 80.0 * square)
+	next = Gate.slide(position, next, Escort.gate_origin(), Escort.PLAYER_RADIUS)
+	moving = next.distance_squared_to(position) > 0.00001
+	if movement != Vector2.ZERO:
+		direction = movement.normalized()
+	position = next
+	_idle = 0.0 if moving else _idle + dt
+	if _trail[0].distance_to(position) >= 8.0:
+		_trail.push_front(position)
+		if _trail.size() > 35:
+			_trail.pop_back()
+	for index in range(2 if recruited else 1):
+		var spacing := (index + 1) * (57.0 if _idle < 0.25 else 42.0)
+		_move_companion(index, _follow_mark(spacing), dt, signf(direction.x))
+
+func _follow_mark(distance: float) -> Vector2:
+	var newer := position
+	for older in _trail:
+		var gap := newer.distance_to(older)
+		if gap >= distance:
+			return newer.move_toward(older, distance)
+		distance -= gap
+		newer = older
+	return newer
+
+func _reset_trail() -> void:
+	_trail.clear()
+	_trail.append(position)
+	for index in range(2 if recruited else 1):
+		_trail.append(companions[index])
+
+func _move_companion(index: int, mark: Vector2, dt: float, facing: float) -> void:
+	var current: Vector2 = companions[index]
+	var next := current.move_toward(mark, WALK_SPEED * 1.32 * dt)
+	next = Gate.slide(current, next, Escort.gate_origin(), 11.0)
+	companion_moving[index] = next.distance_squared_to(current) > 0.00001
+	if absf(next.x - current.x) > 0.08:
+		faces[index] = signf(next.x - current.x)
+	elif not companion_moving[index] and facing != 0.0:
+		faces[index] = facing
+	companions[index] = next
