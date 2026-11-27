@@ -1,0 +1,324 @@
+extends RefCounted
+
+const RULES = preload("res://data/demo.tres")
+const BEAT := 60.0 / 112.0
+const WINDOW := 0.100
+const STEP := 1.0 / 120.0
+const PREP := 4.0 * BEAT
+const FIELD := Rect2(48, 37, 864, 486)
+const LAMP := Vector2(480, 270)
+const LAMP_RADIUS := 32.0
+const PLAYER_SPEED := 225.0
+
+enum State { READY, PREPARE, FIGHT, CHOOSE, WON, LOST }
+
+class Monster:
+	var id := 0
+	var kind := 0
+	var position := Vector2.ZERO
+	var velocity := Vector2.ZERO
+	var radius := 12.0
+	var speed := 59.0
+	var inertia := 1.0
+	var stun := 0.0
+	var chain: Chain
+
+class Chain:
+	var contacts: Dictionary = {}
+	var count := 0
+	var transfer := 0.84
+
+class Shot:
+	var instrument := 0
+	var origin := Vector2.ZERO
+	var direction := Vector2.RIGHT
+	var tint := Color.WHITE
+	var form := "line"
+	var range_px := 0.0
+	var speed := 0.0
+	var force := 0.0
+	var travel := 0.0
+	var width := 0.0
+	var half_angle := 0.0
+	var age := 0.0
+	var on_beat := false
+	var ensemble := false
+	var echo := false
+	var hits: Dictionary = {}
+	var chain: Chain
+
+var state: State = State.READY
+var time := 0.0
+var phase := 0.0
+var wave := 0
+var position := Vector2(480, 362)
+var aim := Vector2.UP
+var equipped := 1
+var levels := PackedInt32Array([0, 0, 0])
+var ready_at := PackedFloat64Array([0.0, 0.0, 0.0])
+var lamps := 3
+var shield := false
+var combo := 0
+var ensembles := 0
+var clears := 0
+var score := 0
+var best_chain := 0
+var choices := 0
+var clean_notes := 0
+var notes := 0
+var last_fire := -1.0
+var last_good_beat := -1
+var monsters: Array[Monster] = []
+var shots: Array[Shot] = []
+var events: Array[Dictionary] = []
+var _echoes: Array[Dictionary] = []
+var _spawn_index := 0
+var _next_id := 0
+
+static func beat_near(value: float) -> bool:
+	return absf(value - roundf(value / BEAT) * BEAT) <= WINDOW + 0.000001
+
+func begin(count_in := true) -> void:
+	phase = 0.0 if count_in else PREP
+	_spawn_index = 0
+	combo = 0
+	last_good_beat = -1
+	state = State.PREPARE if count_in else State.FIGHT
+
+func instrument(index: int) -> Resource:
+	return RULES.instruments[index]
+
+func wave_data() -> Resource:
+	return RULES.waves[wave]
+
+func incoming(horizon: float) -> PackedVector2Array:
+	var positions := PackedVector2Array()
+	if state != State.FIGHT and state != State.PREPARE:
+		return positions
+	var entries: PackedVector4Array = wave_data().spawns
+	for index in range(_spawn_index, entries.size()):
+		if entries[index].w - (phase - PREP) > horizon:
+			break
+		positions.append(Vector2(entries[index].x, entries[index].y))
+	return positions
+
+func choose(index: int) -> bool:
+	if state != State.CHOOSE or index < 0 or index >= levels.size():
+		return false
+	if levels[index] < 2:
+		levels[index] += 1
+	elif lamps < 3:
+		lamps += 1
+	else:
+		shield = true
+	choices += 1
+	wave += 1
+	begin()
+	return true
+
+func cooldown(index: int) -> float:
+	var data := instrument(index)
+	return data.upgrade_values[0] if index == 2 and levels[index] > 0 else data.cooldown
+
+func spawn(where: Vector2, kind: int) -> Monster:
+	var monster := Monster.new()
+	_next_id += 1
+	monster.id = _next_id
+	monster.kind = kind
+	monster.position = where
+	if kind == 1:
+		monster.speed = 89.0
+		monster.radius = 10.0
+		monster.inertia = 0.9
+	elif kind == 2:
+		monster.speed = 44.0
+		monster.radius = 19.0
+		monster.inertia = 0.60
+	monsters.append(monster)
+	events.append({"kind": "spawn", "position": where, "enemy": kind})
+	return monster
+
+func cast(direction: Vector2, fraction := 0.0) -> Shot:
+	var stamp := time + fraction
+	if state != State.FIGHT or stamp + 0.000001 < ready_at[equipped] or stamp + 0.000001 < last_fire + 0.21:
+		return null
+	if direction.length_squared() > 0.01:
+		aim = direction.normalized()
+	var beat_index := roundi((phase + fraction) / BEAT)
+	var hit_beat := beat_near(phase + fraction) and beat_index != last_good_beat
+	var ensemble := false
+	notes += 1
+	if hit_beat:
+		last_good_beat = beat_index
+		clean_notes += 1
+		combo += 1
+		if combo == 3:
+			combo = 0
+			ensembles += 1
+			ensemble = true
+	else:
+		combo = 0
+	ready_at[equipped] = stamp + cooldown(equipped)
+	last_fire = stamp
+	var result := _make_shot(equipped, position, aim, hit_beat, ensemble)
+	shots.append(result)
+	if equipped == 2 and levels[2] == 2 and hit_beat:
+		_echoes.append({"at": stamp + float(instrument(2).upgrade_values[1]), "shot": result})
+	return result
+
+func _make_shot(index: int, start: Vector2, direction: Vector2, timed: bool, ensemble: bool) -> Shot:
+	var data := instrument(index)
+	var shot := Shot.new()
+	shot.instrument = index
+	shot.origin = start
+	shot.direction = direction
+	shot.tint = data.tint
+	shot.form = data.form
+	shot.range_px = data.reach * (1.32 if ensemble else 1.10 if timed else 1.0)
+	shot.force = data.force * (2.12 if ensemble else 1.53 if timed else 1.0)
+	shot.speed = data.wave_speed
+	shot.width = data.width * (1.30 if index == 0 and levels[0] == 2 else 1.0)
+	shot.half_angle = data.angle * (1.20 if index == 1 and levels[1] == 2 else 1.0)
+	shot.on_beat = timed
+	shot.ensemble = ensemble
+	shot.chain = Chain.new()
+	if index == 1 and levels[1] > 0:
+		shot.chain.transfer = data.upgrade_values[0]
+	return shot
+
+static func contains(shot: Shot, monster: Monster) -> bool:
+	var offset := monster.position - shot.origin
+	if offset.length() > shot.travel + monster.radius:
+		return false
+	if shot.form == "ring":
+		return true
+	var along := offset.dot(shot.direction)
+	if along < -monster.radius:
+		return false
+	var across := absf(shot.direction.cross(offset))
+	var width := shot.width if shot.form == "line" else tan(shot.half_angle) * along + 12.0
+	return across <= width * (1.27 if shot.ensemble else 1.0) + monster.radius
+
+func _push(monster: Monster, direction: Vector2, force: float, chain: Chain, tint: Color, shot: Shot = null) -> void:
+	var heading := direction.normalized()
+	monster.velocity = heading * force * monster.inertia
+	monster.stun = 0.34
+	monster.chain = chain
+	events.append({
+		"kind": "hit", "position": monster.position, "tint": tint, "direction": heading, "time": time,
+		"monster_id": monster.id, "instrument": shot.instrument if shot != null else -1,
+		"direct": shot != null, "on_beat": shot != null and shot.on_beat, "ensemble": shot != null and shot.ensemble,
+		"first_ensemble": shot != null and shot.ensemble and shot.hits.size() == 1, "echo": shot != null and shot.echo,
+		"force": monster.velocity.length(),
+	})
+
+func _advance_shots(dt: float) -> void:
+	while not _echoes.is_empty() and time >= _echoes[0].at:
+		var base: Shot = _echoes.pop_front().shot
+		var echo := _make_shot(2, base.origin, base.direction, false, false)
+		echo.range_px = base.range_px * 0.70
+		echo.force = base.force * 0.40
+		echo.chain = base.chain
+		echo.echo = true
+		shots.append(echo)
+		events.append({"kind": "echo", "position": base.origin})
+	for shot in shots:
+		var propagate := shot.age < shot.range_px / shot.speed
+		shot.age += dt
+		shot.travel = minf(shot.range_px, shot.age * shot.speed)
+		if not propagate:
+			continue
+		var targets: Array[Monster] = []
+		for monster in monsters:
+			if not shot.hits.has(monster.id) and contains(shot, monster):
+				targets.append(monster)
+		if shot.instrument == 0 and levels[0] > 0 and targets.size() > 1:
+			targets.sort_custom(func(a: Monster, b: Monster) -> bool:
+				var distance_a := a.position.distance_squared_to(shot.origin)
+				var distance_b := b.position.distance_squared_to(shot.origin)
+				return a.id < b.id if is_equal_approx(distance_a, distance_b) else distance_a < distance_b)
+		for monster in targets:
+			var force := shot.force
+			if shot.instrument == 0 and levels[0] > 0 and not shot.hits.is_empty():
+				force *= 1.0 + float(instrument(0).upgrade_values[0])
+			shot.hits[monster.id] = true
+			var direction := shot.direction
+			if shot.form == "ring" and not monster.position.is_equal_approx(shot.origin):
+				direction = shot.origin.direction_to(monster.position)
+			_push(monster, direction, force, shot.chain, shot.tint, shot)
+	for index in range(shots.size() - 1, -1, -1):
+		if shots[index].age > shots[index].range_px / shots[index].speed + 0.18:
+			shots.remove_at(index)
+
+func _advance_monsters(dt: float) -> void:
+	for monster in monsters:
+		monster.stun = maxf(0.0, monster.stun - dt)
+		var walk := Vector2.ZERO
+		if monster.stun <= 0.0:
+			walk = monster.position.direction_to(LAMP) * monster.speed
+		monster.position += (monster.velocity + walk) * dt
+		monster.velocity *= exp(-2.95 * dt)
+	for leader in monsters:
+		var speed := leader.velocity.length()
+		if speed < 185.0 or leader.chain == null:
+			continue
+		for other in monsters:
+			if other == leader or leader.chain.contacts.has(other.id):
+				continue
+			var offset := other.position - leader.position
+			if (
+				offset.length() > leader.radius + other.radius + 4.0
+				or leader.velocity.dot(offset) <= 0.0
+				or other.velocity.length() > speed * 0.72
+			):
+				continue
+			leader.chain.contacts[leader.id] = true
+			leader.chain.contacts[other.id] = true
+			leader.chain.count += 1
+			best_chain = maxi(best_chain, leader.chain.count)
+			score += 5
+			_push(other, leader.velocity + offset * 5.0, speed * leader.chain.transfer, leader.chain, Color("#ffe5a4"))
+			leader.velocity *= 0.78
+			events.append({"kind": "chain", "position": other.position, "count": leader.chain.count, "chain": leader.chain})
+	var survivors: Array[Monster] = []
+	for monster in monsters:
+		if not FIELD.has_point(monster.position):
+			clears += 1
+			score += 20 if monster.kind == 2 else 10
+			events.append({"kind": "out", "position": monster.position, "direction": monster.velocity.normalized(), "enemy": monster.kind})
+		elif monster.position.distance_to(LAMP) < LAMP_RADIUS + monster.radius * 0.5:
+			if shield:
+				shield = false
+				events.append({"kind": "shield", "position": LAMP})
+			elif lamps > 0:
+				lamps -= 1
+				events.append({"kind": "lamp", "position": LAMP})
+		else:
+			survivors.append(monster)
+	monsters = survivors
+	if lamps == 0:
+		state = State.LOST
+
+func tick(dt: float, move := Vector2.ZERO) -> void:
+	if state != State.FIGHT and state != State.PREPARE:
+		return
+	time += dt
+	phase += dt
+	position += move.limit_length() * PLAYER_SPEED * dt
+	var walkable := FIELD.grow(-12.0)
+	position = position.clamp(walkable.position, walkable.end)
+	if state == State.PREPARE:
+		if phase < PREP:
+			return
+		state = State.FIGHT
+	var entries: PackedVector4Array = wave_data().spawns
+	while _spawn_index < entries.size() and phase - PREP + 0.000001 >= entries[_spawn_index].w:
+		var entry := entries[_spawn_index]
+		spawn(Vector2(entry.x, entry.y), int(entry.z))
+		_spawn_index += 1
+	_advance_shots(dt)
+	_advance_monsters(dt)
+	if state == State.FIGHT and monsters.is_empty() and _spawn_index == entries.size():
+		state = State.WON if wave == RULES.waves.size() - 1 else State.CHOOSE
+		_echoes.clear()
+		shots.clear()

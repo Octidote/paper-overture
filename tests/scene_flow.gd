@@ -1,0 +1,121 @@
+extends SceneTree
+
+const SCENE = preload("res://stage.tscn")
+const Model = preload("res://stage_model.gd")
+
+func _initialize() -> void:
+	call_deferred("_check_scene")
+
+func _check_scene() -> void:
+	var stage = SCENE.instantiate()
+	root.add_child(stage)
+	stage.set_process(false)
+	await process_frame
+	if not _focus_is("开始游戏"):
+		_fail("The title did not focus Start.")
+		return
+	_key(KEY_TAB)
+	if not _focus_is("玩法说明"):
+		_fail("Tab did not reach the title guide.")
+		return
+	_key(KEY_ENTER)
+	await process_frame
+	if not stage.showing_guide or stage.title_backdrop.track_pointer or not _focus_is("返回"):
+		_fail("Enter did not open the guide and pause the portrait tracking.")
+		return
+	_key(KEY_SPACE)
+	await process_frame
+	if stage.showing_guide or not stage.title_backdrop.track_pointer or not _focus_is("玩法说明"):
+		_fail("Space did not return to the same menu item.")
+		return
+	_key(KEY_TAB)
+	_key(KEY_SPACE)
+	if not stage.muted or not _focus_is("声音关"):
+		_fail("Space did not mute audio while keeping the same focus.")
+		return
+	_click(root.gui_get_focus_owner() as Button)
+	if stage.muted or not _focus_is("声音开"):
+		_fail("The sound button did not restore audio.")
+		return
+	_key(KEY_TAB)
+	_key(KEY_ENTER)
+	if stage.model.state != Model.State.PREPARE or stage.cover.visible:
+		_fail("Starting a round failed to show the playable scene.")
+		return
+	stage.model.tick(Model.PREP)
+	stage._arena_state_changed()
+	_click(stage.transfer[0])
+	if stage.model.equipped != 0 or stage.model.notes != 0:
+		_fail("The plaque did not equip the instrument or also fired an attack.")
+		return
+	await create_timer(0.10).timeout
+	stage._pause()
+	if not stage.cover.visible or not stage.paused or stage.drum.playing:
+		_fail("Pausing did not freeze the round and stop the backing track.")
+		return
+	_click(stage.transfer[2])
+	if stage.model.equipped != 0 or stage.model.notes != 0:
+		_fail("A paused click passed through to the battle HUD.")
+		return
+	await create_timer(0.10).timeout
+	stage._pause()
+	await create_timer(0.10).timeout
+	stage._toggle_sound()
+	if not stage.muted or stage.drum.playing:
+		_fail("Muted mode retained audible playback.")
+		return
+	stage.model.state = Model.State.CHOOSE
+	stage._arena_state_changed()
+	var options: Array[Button] = []
+	for node in stage.cover_copy.get_children():
+		if node is Button:
+			options.append(node)
+	if options.size() != 3 or not stage.cover.visible:
+		_fail("The interval did not create a three-card chooser.")
+		return
+	_click(options[0])
+	if stage.model.levels[0] != 1 or stage.model.wave != 1 or stage.model.state != Model.State.PREPARE or stage.cover.visible:
+		_fail("Clicking a card did not advance to the next count-in.")
+		return
+	stage.model.state = Model.State.WON
+	stage._arena_state_changed()
+	for node in stage.cover_copy.get_children():
+		if node is Button:
+			_click(node)
+			break
+	if stage.model.levels[0] != 0 or stage.model.wave != 0 or stage.model.lamps != 3:
+		_fail("Restart did not reset the round.")
+		return
+	options.clear()
+	stage.queue_free()
+	await process_frame
+	await create_timer(0.12).timeout
+	print("PASS scene flow: title keyboard focus and sound, equipment without firing, pause click isolation, choices and restart")
+	quit()
+
+func _click(button: Button) -> void:
+	var center := button.get_global_transform_with_canvas() * (button.size * 0.5)
+	for down in [true, false]:
+		var pointer := InputEventMouseButton.new()
+		pointer.position = center
+		pointer.global_position = center
+		pointer.button_index = MOUSE_BUTTON_LEFT
+		pointer.button_mask = MOUSE_BUTTON_MASK_LEFT if down else 0
+		pointer.pressed = down
+		root.push_input(pointer, true)
+
+func _focus_is(value: String) -> bool:
+	var button := root.gui_get_focus_owner() as Button
+	return button != null and button.text == value
+
+func _key(code: Key) -> void:
+	for down in [true, false]:
+		var event := InputEventKey.new()
+		event.keycode = code
+		event.physical_keycode = code
+		event.pressed = down
+		root.push_input(event, true)
+
+func _fail(reason: String) -> void:
+	push_error(reason)
+	quit(1)

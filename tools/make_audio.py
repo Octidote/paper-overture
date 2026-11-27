@@ -1,0 +1,130 @@
+"""Synthesize the Demo's redistributable PCM assets at 112 BPM."""
+
+import argparse
+import math
+import wave
+from array import array
+from pathlib import Path
+
+RATE = 44100
+BPM = 112
+TAU = math.tau
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+
+
+def sine(hz, time):
+    return math.sin(TAU * hz * time)
+
+
+def drum(time, accent):
+    if time > 0.36:
+        return 0.0
+    bend = 47 * time + 3.7 * (1 - math.exp(-time * 25))
+    drumhead = math.sin(TAU * bend) * math.exp(-time * 19)
+    clap = (sine(397, time) + 0.5 * sine(761, time)) * math.exp(-time * 89)
+    gain = 0.66 if accent else 0.52
+    return (drumhead * 0.83 + 0.14 * clap) * gain
+
+
+def pluck(time, frequency):
+    if time < 0:
+        return 0.0
+    return sum(
+        sine(frequency * n, time) * math.exp(-time * (7 + n * 2.3)) / (n * 1.35)
+        for n in range(1, 7)
+    )
+
+
+def backing(time):
+    beat = time * BPM / 60
+    number = int(beat)
+    phase = (beat - number) * 60 / BPM
+    motif = (146.83, 174.61, 196.0, 220.0, 196.0, 174.61, 164.81)
+    melody = motif[(number // 4) % len(motif)]
+    bed = 0.084 * pluck(phase, melody) if number % 2 == 0 else 0.0
+    offbeat = 0.042 * pluck(phase - 0.27, melody * 2)
+    return drum(phase, number % 4 == 0) + bed + offbeat
+
+
+def pipa(time):
+    return 0.25 * sum(pluck(time - index * 0.024, hz) for index, hz in enumerate((349.23, 440.0, 523.25)))
+
+
+def suona(time):
+    center = 360 * time + 2.0 * (1 - math.exp(-time * 25))
+    envelope = min(1.0, time / 0.021) * math.exp(-time * 11)
+    buzz = sum(math.sin(TAU * center * h) / (h * 1.25) for h in (1, 2, 3, 5, 7))
+    return 0.51 * envelope * buzz
+
+
+def bells(time):
+    return sum(
+        sine(hz, time) * math.exp(-time * rate) * gain
+        for hz, rate, gain in ((218, 5.4, 0.31), (331, 7, 0.18), (479, 13, 0.10), (612, 16, 0.08))
+    )
+
+
+def grain(frame):
+    bits = (frame * 747796405 + 2891336453) & 0xFFFFFFFF
+    bits = (((bits >> ((bits >> 28) + 4)) ^ bits) * 277803737) & 0xFFFFFFFF
+    return ((bits ^ (bits >> 22)) / 2147483648) - 1.0
+
+
+def paper_hit(time):
+    frame = round(time * RATE)
+    crackle = 0.50 * grain(frame) - 0.24 * grain(frame - 1)
+    snap = 0.24 * sine(1440, time) + 0.12 * sine(2407, time)
+    flick = 0.17 * sine(365, time) * math.exp(-time * 45)
+    return (crackle * (0.75 + 0.25 * sine(115, time))) * math.exp(-time * 47) + snap * math.exp(-time * 80) + flick
+
+
+def paper_beat(time):
+    phase = 59 * time + 1.7 * (1 - math.exp(-time * 29))
+    drumhead = math.sin(TAU * phase) * math.exp(-time * 29)
+    return 0.78 * paper_hit(time) + 0.48 * drumhead
+
+
+def wood_chain(time):
+    grain_pop = 0.14 * grain(round(time * RATE)) * math.exp(-time * 135)
+    body = 0.42 * sine(490, time) * math.exp(-time * 57)
+    edge = (0.19 * sine(1137, time) + 0.10 * sine(1839, time)) * math.exp(-time * 83)
+    return grain_pop + body + edge
+
+
+def chest_drop(time):
+    phase = 46 * time + 1.3 * (1 - math.exp(-time * 23))
+    body = 0.52 * math.sin(TAU * phase) * math.exp(-time * 19)
+    wood = 0.18 * sine(167, time) * math.exp(-time * 33)
+    frame = round(time * RATE)
+    scraps = 0.15 * (0.55 * grain(frame) + 0.45 * grain(frame - 1)) * math.exp(-time * 55)
+    return body + wood + scraps
+
+
+def write_clip(name, seconds, source):
+    total = round(RATE * seconds)
+    samples = array("h")
+    for i in range(total):
+        taper = min(1, i / 120, (total - i) / 230)
+        signal = max(-1, min(1, taper * source(i / RATE)))
+        samples.append(round(signal * 32000))
+    with wave.open(str(ASSETS / (name + ".wav")), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(RATE)
+        handle.writeframes(samples.tobytes())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--impact-only", action="store_true")
+    if not parser.parse_args().impact_only:
+        write_clip("backing", 15.0, backing)
+        write_clip("pipa", 0.44, pipa)
+        write_clip("suona", 0.31, suona)
+        write_clip("bells", 0.78, bells)
+        write_clip("ensemble", 0.45, lambda t: 0.70 * bells(t) + 0.44 * drum(t, True))
+        write_clip("impact", 0.16, lambda t: 0.34 * drum(t, False))
+    write_clip("paper-hit", 0.092, paper_hit)
+    write_clip("paper-beat", 0.148, paper_beat)
+    write_clip("wood-chain", 0.085, wood_chain)
+    write_clip("chest-drop", 0.205, chest_drop)
