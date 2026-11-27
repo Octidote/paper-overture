@@ -14,6 +14,8 @@ func _check_scene() -> void:
 	if not _focus_is("剧情模式"):
 		_fail("The title did not focus Story.")
 		return
+	if not _check_title_motion(stage.title_backdrop):
+		return
 	_key(KEY_TAB)
 	if not _focus_is("守台试炼"):
 		_fail("Tab did not reach the trial entry.")
@@ -46,6 +48,9 @@ func _check_scene() -> void:
 	_key(KEY_ENTER)
 	if stage.model.state != Model.State.PREPARE or stage.cover.visible or stage.model.wave_count() != 5:
 		_fail("Starting a round failed to show the playable scene.")
+		return
+	if stage.title_backdrop.is_processing():
+		_fail("Title motion kept processing after entering the trial.")
 		return
 	stage.model.tick(Model.PREP)
 	stage._arena_state_changed()
@@ -95,8 +100,38 @@ func _check_scene() -> void:
 	stage.queue_free()
 	await process_frame
 	await create_timer(0.12).timeout
-	print("PASS scene flow: title keyboard focus and sound, equipment without firing, pause click isolation, choices and restart")
+	print("PASS scene flow: title parallax, keyboard focus and sound, equipment without firing, pause click isolation, choices and restart")
 	quit()
+
+func _check_title_motion(backdrop: Control) -> bool:
+	var area := Rect2(Vector2.ZERO, backdrop.size)
+	var story := root.gui_get_focus_owner() as Button
+	var story_start := story.get_global_rect()
+	var title := story.get_parent().get_node("TitleWordmark") as TextureRect
+	var title_start := title.get_global_rect()
+	for y in [0.0, area.size.y / 2.0, area.size.y - 0.01]:
+		for x in [0.0, area.size.x / 2.0, area.size.x - 0.01]:
+			var point := Vector2(x, y)
+			var direction := point / area.size * 2.0 - Vector2.ONE
+			backdrop._move_layers(point, true, 1.0)
+			var curtain: TextureRect = backdrop._curtains
+			var figure: TextureRect = backdrop._figure
+			if not curtain.position.is_equal_approx(backdrop._art_origin + direction * Vector2(6, 4)) \
+					or not figure.position.is_equal_approx(backdrop._art_origin + direction * Vector2(16, 10)):
+				_fail("Both menu layers should follow the pointer at different depths.")
+				return false
+			if not Rect2(curtain.position, curtain.size).encloses(area) \
+					or not Rect2(figure.position, figure.size).encloses(area) or story.get_global_rect() != story_start:
+				_fail("Parallax uncovered an edge or moved the button's click target.")
+				return false
+			if title.get_global_rect() != title_start:
+				_fail("The title wordmark should stay fixed above the artwork.")
+				return false
+	backdrop._move_layers(Vector2.ZERO, false, 1.0)
+	if backdrop._curtains.position != backdrop._art_origin or backdrop._figure.position != backdrop._art_origin:
+		_fail("Both title layers should settle at the neutral position.")
+		return false
+	return true
 
 func _click(button: Button) -> void:
 	var center := button.get_global_transform_with_canvas() * (button.size * 0.5)

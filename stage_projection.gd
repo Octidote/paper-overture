@@ -10,13 +10,11 @@ enum Edge { LEFT, RIGHT, REAR, FRONT }
 
 var _project: Basis
 var _unproject: Basis
+var rim: PackedVector2Array
 
-func _init() -> void:
+func _init(a := REAR_LEFT, b := REAR_RIGHT, c := FRONT_RIGHT, d := FRONT_LEFT) -> void:
 	# A projective map keeps straight attack paths straight on the trapezoid.
-	var a := REAR_LEFT
-	var b := REAR_RIGHT
-	var c := FRONT_RIGHT
-	var d := FRONT_LEFT
+	rim = PackedVector2Array([a, b, c, d, a])
 	var edge1 := b - c
 	var edge2 := d - c
 	var remainder := a - b + c - d

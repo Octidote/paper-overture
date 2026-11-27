@@ -1,6 +1,7 @@
 extends RefCounted
 
 const RULES = preload("res://data/demo.tres")
+const ChapterTwo = preload("res://chapter_two.gd")
 const BEAT := 60.0 / 112.0
 const WINDOW := 0.100
 const STEP := 1.0 / 120.0
@@ -22,6 +23,8 @@ class Monster:
 	var inertia := 1.0
 	var stun := 0.0
 	var chain: Chain
+	var sheltered := false
+	var detour := Vector2.ZERO
 
 class Chain:
 	var contacts: Dictionary = {}
@@ -45,6 +48,8 @@ class Shot:
 	var on_beat := false
 	var ensemble := false
 	var echo := false
+	var borrowed := false
+	var device := ChapterTwo.Device.NONE
 	var hits: Dictionary = {}
 	var chain: Chain
 
@@ -73,6 +78,7 @@ var monsters: Array[Monster] = []
 var shots: Array[Shot] = []
 var events: Array[Dictionary] = []
 var practicing := false
+var chapter: ChapterTwo
 var _waves: Array[Resource] = RULES.waves
 var _echoes: Array[Dictionary] = []
 var _spawn_index := 0
@@ -179,6 +185,11 @@ func cast(direction: Vector2, fraction := 0.0) -> Shot:
 	ready_at[equipped] = stamp + cooldown(equipped)
 	last_fire = stamp
 	var result := _make_shot(equipped, position, aim, hit_beat, ensemble)
+	if chapter != null and result.form != "ring":
+		var pickup := ChapterTwo.pickup(position, aim, result.range_px)
+		if pickup.x != ChapterTwo.Device.NONE:
+			result.device = int(pickup.x) as ChapterTwo.Device
+			result.range_px = pickup.y
 	shots.append(result)
 	if equipped == 2 and levels[2] == 2 and hit_beat:
 		_echoes.append({"at": stamp + float(instrument(2).upgrade_values[1]), "shot": result})
@@ -205,6 +216,16 @@ func _make_shot(index: int, start: Vector2, direction: Vector2, timed: bool, ens
 	if index == 1 and levels[1] > 0:
 		shot.chain.transfer = data.upgrade_values[0]
 	return shot
+
+func launch_borrow(source: Shot, outlet: Vector2, direction: Vector2) -> void:
+	var turned := _make_shot(source.instrument, outlet, direction, source.on_beat, source.ensemble)
+	turned.id = source.id
+	turned.range_px *= 0.80
+	turned.force = source.force * 0.90
+	turned.hits = source.hits
+	turned.chain = source.chain
+	turned.borrowed = true
+	shots.append(turned)
 
 static func contains(shot: Shot, monster: Monster) -> bool:
 	var offset := monster.position - shot.origin
@@ -251,7 +272,7 @@ func _advance_shots(dt: float) -> void:
 			continue
 		var targets: Array[Monster] = []
 		for monster in monsters:
-			if not shot.hits.has(monster.id) and contains(shot, monster):
+			if (not monster.sheltered or shot.borrowed) and not shot.hits.has(monster.id) and contains(shot, monster):
 				targets.append(monster)
 		if shot.instrument == 0 and levels[0] > 0 and targets.size() > 1:
 			targets.sort_custom(func(a: Monster, b: Monster) -> bool:
@@ -259,6 +280,10 @@ func _advance_shots(dt: float) -> void:
 				var distance_b := b.position.distance_squared_to(shot.origin)
 				return a.id < b.id if is_equal_approx(distance_a, distance_b) else distance_a < distance_b)
 		for monster in targets:
+			if monster.sheltered:
+				monster.sheltered = false
+				if not practicing:
+					monster.detour = Vector2(233.0 if monster.position.x < LAMP.x else 727.0, ChapterTwo.WALK_TOP)
 			var force := shot.force
 			if shot.instrument == 0 and levels[0] > 0 and not shot.hits.is_empty():
 				force *= 1.0 + float(instrument(0).upgrade_values[0])
@@ -267,16 +292,23 @@ func _advance_shots(dt: float) -> void:
 			if shot.form == "ring" and not monster.position.is_equal_approx(shot.origin):
 				direction = shot.origin.direction_to(monster.position)
 			_push(monster, direction, force, shot.chain, shot.tint, shot)
+		if shot.device != ChapterTwo.Device.NONE and shot.travel >= shot.range_px:
+			chapter.contact(self, shot)
 	for index in range(shots.size() - 1, -1, -1):
 		if shots[index].age > shots[index].range_px / shots[index].speed + 0.18:
 			shots.remove_at(index)
 
 func _advance_monsters(dt: float) -> void:
 	for monster in monsters:
+		if monster.sheltered:
+			continue
 		monster.stun = maxf(0.0, monster.stun - dt)
 		var walk := Vector2.ZERO
-		if monster.stun <= 0.0:
-			walk = monster.position.direction_to(LAMP) * monster.speed
+		if monster.stun <= 0.0 and (not practicing or chapter == null):
+			if monster.detour != Vector2.ZERO and (monster.position.y >= ChapterTwo.WALK_TOP or monster.position.distance_to(monster.detour) < 6.0):
+				monster.detour = Vector2.ZERO
+			var target := LAMP if monster.detour == Vector2.ZERO else monster.detour
+			walk = monster.position.direction_to(target) * monster.speed
 		monster.position += (monster.velocity + walk) * dt
 		monster.velocity *= exp(-2.95 * dt)
 	for leader in monsters:
@@ -284,7 +316,7 @@ func _advance_monsters(dt: float) -> void:
 		if speed < 185.0 or leader.chain == null:
 			continue
 		for other in monsters:
-			if other == leader or leader.chain.contacts.has(other.id):
+			if other == leader or other.sheltered or leader.chain.contacts.has(other.id):
 				continue
 			var offset := other.position - leader.position
 			if (
@@ -328,13 +360,19 @@ func tick(dt: float, move := Vector2.ZERO) -> void:
 	position += move.limit_length() * PLAYER_SPEED * dt
 	var walkable := FIELD.grow(-12.0)
 	position = position.clamp(walkable.position, walkable.end)
+	if chapter != null:
+		position.y = maxf(ChapterTwo.WALK_TOP, position.y)
 	if state == State.PREPARE:
 		if phase < PREP:
 			return
 		state = State.FIGHT
+	if chapter != null:
+		chapter.advance(self)
 	if practicing:
 		_advance_shots(dt)
 		_advance_monsters(dt)
+		if chapter != null:
+			chapter.after_contacts(self)
 		return
 	var entries: PackedVector4Array = wave_data().spawns
 	while _spawn_index < entries.size() and phase - PREP + 0.000001 >= entries[_spawn_index].w:

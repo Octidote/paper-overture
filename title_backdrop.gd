@@ -3,11 +3,13 @@ extends Control
 const CURTAINS := "res://assets/title-curtains.png"
 const PERFORMER := "res://assets/title-performer.png"
 const ORIGINAL := "res://assets/title-scene.jpg"
-const TRAVEL := Vector2(12.0, 8.0)
-const OVERSCAN := 1.04
+const CURTAIN_TRAVEL := Vector2(6.0, 4.0)
+const FIGURE_TRAVEL := Vector2(16.0, 10.0)
+const OVERSCAN := 1.06
 const RESPONSE := 9.0
 
 var track_pointer := false
+var _curtains: TextureRect
 var _figure: TextureRect
 var _art_origin := Vector2.ZERO
 var _offset := Vector2.ZERO
@@ -21,7 +23,7 @@ func _ready() -> void:
 	if curtains != null and performer != null and curtains.get_size() == performer.get_size():
 		var artwork_size := size * OVERSCAN
 		_art_origin = (size - artwork_size) * 0.5
-		_add_layer(curtains, _art_origin, artwork_size)
+		_curtains = _add_layer(curtains, _art_origin, artwork_size)
 		_figure = _add_layer(performer, _art_origin, artwork_size)
 	else:
 		var still := _title_texture(ORIGINAL)
@@ -39,6 +41,8 @@ func _ready() -> void:
 
 	get_window().mouse_entered.connect(func() -> void: _pointer_inside = true)
 	get_window().mouse_exited.connect(func() -> void: _pointer_inside = false)
+	visibility_changed.connect(_sync_visibility)
+	_sync_visibility()
 
 func _title_texture(path: String) -> Texture2D:
 	return load(path) as Texture2D if ResourceLoader.exists(path, "Texture2D") else null
@@ -55,16 +59,21 @@ func _add_layer(texture: Texture2D, origin: Vector2, extent: Vector2) -> Texture
 	return layer
 
 func _process(delta: float) -> void:
-	if _figure == null or not is_visible_in_tree():
-		return
 	var following := track_pointer and _pointer_inside and get_window().has_focus()
-	_move_figure(get_local_mouse_position(), following, delta)
+	_move_layers(get_local_mouse_position(), following, delta)
 
-func _move_figure(pointer: Vector2, following: bool, delta: float) -> void:
+func _sync_visibility() -> void:
+	var active := _figure != null and is_visible_in_tree()
+	set_process(active)
+	if not active and _figure != null:
+		_move_layers(Vector2.ZERO, false, 1.0)
+
+func _move_layers(pointer: Vector2, following: bool, delta: float) -> void:
 	var target := Vector2.ZERO
 	if following and Rect2(Vector2.ZERO, size).has_point(pointer):
-		target = (pointer / size * 2.0 - Vector2.ONE) * TRAVEL
+		target = pointer / size * 2.0 - Vector2.ONE
 	_offset = _offset.lerp(target, 1.0 - exp(-delta * RESPONSE))
-	if _offset.distance_squared_to(target) < 0.0004:
+	if _offset.distance_squared_to(target) < 0.000001:
 		_offset = target
-	_figure.position = _art_origin + _offset
+	_curtains.position = _art_origin + _offset * CURTAIN_TRAVEL
+	_figure.position = _art_origin + _offset * FIGURE_TRAVEL

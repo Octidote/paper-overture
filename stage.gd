@@ -6,8 +6,11 @@ const Glyph = preload("res://instrument_glyph.gd")
 const TitleBackdrop = preload("res://title_backdrop.gd")
 const ImpactAudio = preload("res://impact_audio.gd")
 const Tutorial = preload("res://tutorial.gd")
+const ChapterTransition = preload("res://chapter_transition.gd")
+const ChapterTwo = preload("res://chapter_two.gd")
 const CHEST_UI = preload("res://assets/chest-interface.png")
 const OPERA_UI = preload("res://assets/opera-ui.png")
+const TITLE_WORDMARK = preload("res://assets/title-wordmark.png")
 const BEAM_ART := Rect2(19, 136, 1547, 158)
 const PLAQUE_ART := Rect2(309, 415, 966, 174)
 const BASE_ART := Rect2(20, 703, 1546, 194)
@@ -28,8 +31,10 @@ const VERMILION := Color("#862f25")
 const FOLD := Color("#ab8055a6")
 const PLAYBILL_TONE := Color(0.95, 0.94, 0.93)
 const STORY_TITLE := "第一关 · 戏箱初开"
+const CHAPTER_TWO_TITLE := "第二关 · 隔屏闻声"
 
 enum Mode { TRIAL, STORY }
+enum ChapterView { NONE, TRANSITION, PREVIEW }
 
 var model := Model.new()
 var arena := Arena.new()
@@ -40,6 +45,12 @@ var cover := Control.new()
 var cover_copy := Control.new()
 var cover_shade: ColorRect
 var title_backdrop := TitleBackdrop.new()
+var chapter_transition := ChapterTransition.new()
+var chapter_caption := Control.new()
+var chapter_view := ChapterView.NONE
+var chapter_suspended := false
+var chapter_audio: AudioStreamPlayer
+var screen_audio: AudioStreamPlayer
 var _seal_paper := _atlas_piece(OPERA_UI, VERMILION_ART)
 var _jade_paper := _atlas_piece(OPERA_UI, JADE_ART)
 var _playbill_paper := _atlas_piece(OPERA_UI, PLAYBILL_ART)
@@ -50,6 +61,9 @@ var lamp_label: Label
 var score_label: Label
 var feedback_label: Label
 var hints: Label
+var lesson_sign: Panel
+var lesson_heading: Label
+var lesson_instruction: Label
 var sound_button: Button
 var transfer: Array[Button] = []
 var transfer_faces: Array[Control] = []
@@ -89,8 +103,15 @@ func _ready() -> void:
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.draw.connect(_draw_chest_hud)
 	_build_hud()
+	chapter_transition.stage_at = STAGE_AT
+	chapter_transition.stage_scale = STAGE_SCALE
+	chapter_transition.hide()
+	hud.add_child(chapter_transition)
+	hud.move_child(chapter_transition, cover.get_index())
+	_build_chapter_caption()
 	_build_audio()
 	get_window().focus_exited.connect(_lose_focus)
+	get_window().focus_entered.connect(_gain_focus)
 	_redraw_cover()
 	_update_hud()
 	queue_redraw()
@@ -196,6 +217,11 @@ func _build_hud() -> void:
 	hints = _label(hud, "", Rect2(240, 236, 770, 28), 18, PAPER, true, true)
 	hints.add_theme_color_override("font_shadow_color", Color("#091510"))
 	hints.add_theme_constant_override("shadow_offset_y", 2)
+	lesson_sign = _paper_sheet(hud, Rect2(391, 104, 468, 68))
+	lesson_sign.hide()
+	lesson_heading = _label(lesson_sign, "", Rect2(13, 7, 442, 25), 15, VERMILION, true, true)
+	_rect(lesson_sign, Rect2(28, 32, 412, 1), Color("#a56c4055"))
+	lesson_instruction = _label(lesson_sign, "", Rect2(12, 34, 444, 26), 18, INK, true)
 	_build_instrument_plaques()
 	hud.add_child(cover)
 	cover.size = SIZE
@@ -252,6 +278,8 @@ func _build_audio() -> void:
 		action_audio.append(_clip(pair[0], pair[1]))
 	echo_audio = _clip("bells", -10.0)
 	lamp_audio = _clip("impact", -8.0, 2)
+	chapter_audio = _clip("chapter-transition", -3.0, 1)
+	screen_audio = _clip("wood-chain", -7.0, 1)
 	add_child(impact_audio)
 
 func _drum_resume() -> void:
@@ -262,7 +290,8 @@ func _drum_resume() -> void:
 
 func _stop_audio() -> void:
 	drum.stop()
-	for player in action_audio + [echo_audio, lamp_audio]:
+	chapter_audio.stop()
+	for player in action_audio + [echo_audio, lamp_audio, screen_audio]:
 		player.stop()
 	impact_audio.stop()
 
@@ -278,7 +307,7 @@ func _toggle_sound() -> void:
 		_drum_resume()
 
 func _live() -> bool:
-	return not paused and not showing_guide and model.state in [Model.State.PREPARE, Model.State.FIGHT]
+	return chapter_view == ChapterView.NONE and not paused and not showing_guide and model.state in [Model.State.PREPARE, Model.State.FIGHT]
 
 func _reset_clock() -> void:
 	accumulator = 0.0
@@ -292,6 +321,22 @@ func _new_round() -> void:
 
 func _reset_run() -> void:
 	_stop_audio()
+	if model.chapter != null:
+		arena.use_theatre(false)
+		arena.position = STAGE_AT
+		arena.scale = Vector2.ONE * STAGE_SCALE
+	if chapter_view != ChapterView.NONE:
+		chapter_view = ChapterView.NONE
+		chapter_suspended = false
+		chapter_transition.hide()
+		_set_chapter_hud_visibility(1.0)
+		cover.modulate.a = 1.0
+		cover_copy.scale = Vector2.ONE
+		arena.scenery_fold = 0.0
+		arena.lamp_light = 1.0
+		arena.position = STAGE_AT
+		arena.scale = Vector2.ONE * STAGE_SCALE
+		arena.show()
 	model = Model.new()
 	arena.model = model
 	arena.clear_effects()
@@ -336,6 +381,18 @@ func _start_story_battle() -> void:
 	model.start_battle(Tutorial.battle_waves())
 	_begin_run()
 
+func _start_chapter_two(practice: bool) -> void:
+	_reset_run()
+	mode = Mode.STORY
+	model.chapter = ChapterTwo.new()
+	arena.use_theatre(true)
+	arena.transform = Transform2D.IDENTITY
+	if practice:
+		model.chapter.begin_practice(model)
+	else:
+		model.chapter.begin_battle(model)
+	_begin_run()
+
 func _return_menu() -> void:
 	_reset_run()
 	_begin_run()
@@ -343,10 +400,70 @@ func _return_menu() -> void:
 func _retry_result() -> void:
 	if mode == Mode.TRIAL:
 		_new_round()
+	elif model.chapter != null:
+		_start_chapter_two(model.state == Model.State.WON)
 	elif model.state == Model.State.LOST:
 		_start_story_battle()
 	else:
 		_open_story()
+
+func _next_chapter() -> void:
+	if chapter_view != ChapterView.NONE or mode != Mode.STORY or model.chapter != null or starting_view != Model.State.WON:
+		return
+	_stop_audio()
+	chapter_view = ChapterView.TRANSITION
+	for child in cover_copy.get_children():
+		if child is Button:
+			child.disabled = true
+	chapter_transition.seek(0.0)
+	chapter_transition.modulate.a = 0.0
+	chapter_caption.modulate.a = 0.0
+	chapter_transition.show()
+	if not muted:
+		chapter_audio.stream_paused = false
+		chapter_audio.play()
+
+func _set_chapter_hud_visibility(opacity: float) -> void:
+	hud.self_modulate.a = opacity
+	for child in hud.get_children():
+		if child is Control and child != cover:
+			child.modulate.a = opacity
+
+func _advance_chapter(delta: float) -> void:
+	if chapter_suspended:
+		return
+	chapter_transition.seek(chapter_transition.elapsed + delta)
+	var time := chapter_transition.elapsed
+	chapter_transition.modulate.a = smoothstep(ChapterTransition.FOLD_END, 0.56, time)
+	chapter_caption.modulate.a = smoothstep(ChapterTransition.TITLE_START, 3.16, time)
+	var paper := smoothstep(0.0, 0.38, time)
+	cover.modulate.a = 1.0 - paper
+	cover_copy.pivot_offset = STAGE_SIZE * 0.5
+	cover_copy.scale = Vector2(1.0 - paper * 0.035, 1.0 - paper * 0.24)
+	arena.scenery_fold = smoothstep(0.0, ChapterTransition.FOLD_END, time)
+	arena.lamp_light = lerpf(1.0, 0.08, smoothstep(0.08, ChapterTransition.CLOSE_END, time))
+	_set_chapter_hud_visibility(1.0 - arena.scenery_fold)
+	if time >= ChapterTransition.REVEAL_START:
+		arena.hide()
+	else:
+		arena.transform = chapter_transition.chest_transform()
+		arena.queue_redraw()
+		queue_redraw()
+	if time >= ChapterTransition.END:
+		_show_chapter_preview()
+
+func _show_chapter_preview() -> void:
+	chapter_audio.stop()
+	chapter_view = ChapterView.PREVIEW
+	chapter_suspended = false
+	chapter_transition.seek(ChapterTransition.END)
+	chapter_transition.modulate.a = 1.0
+	chapter_caption.modulate.a = 1.0
+	_set_chapter_hud_visibility(0.0)
+	arena.hide()
+	cover.modulate.a = 1.0
+	cover_copy.scale = Vector2.ONE
+	_redraw_cover()
 
 func _set_exit_confirmation(value: bool) -> void:
 	confirming_exit = value
@@ -371,8 +488,17 @@ func _equip(index: int) -> void:
 	_update_hud()
 
 func _lose_focus() -> void:
-	if _live():
+	if chapter_view == ChapterView.TRANSITION:
+		chapter_suspended = true
+		if chapter_audio.playing:
+			chapter_audio.stream_paused = true
+	elif _live():
 		_pause()
+
+func _gain_focus() -> void:
+	if chapter_view == ChapterView.TRANSITION and chapter_suspended:
+		chapter_audio.stream_paused = false
+		chapter_suspended = false
 
 func _pause() -> void:
 	if model.state not in [Model.State.PREPARE, Model.State.FIGHT]:
@@ -383,6 +509,7 @@ func _pause() -> void:
 	if not paused:
 		_drum_resume()
 	_redraw_cover()
+	_update_hud()
 
 func _toggle_guide() -> void:
 	showing_guide = not showing_guide
@@ -399,6 +526,15 @@ func _redraw_cover(focus_guide := false) -> void:
 	for child in cover_copy.get_children():
 		cover_copy.remove_child(child)
 		child.queue_free()
+	if chapter_view == ChapterView.PREVIEW:
+		title_backdrop.hide()
+		title_backdrop.track_pointer = false
+		cover.show()
+		cover_copy.position = Vector2.ZERO
+		cover_copy.size = SIZE
+		cover_shade.color = Color.TRANSPARENT
+		_chapter_preview_cover()
+		return
 	var main_menu := model.state == Model.State.READY and not story_intro
 	title_backdrop.visible = main_menu
 	title_backdrop.track_pointer = main_menu and not showing_guide
@@ -431,12 +567,33 @@ func _redraw_cover(focus_guide := false) -> void:
 				_pause_cover()
 
 func _story_intro_cover() -> void:
-	_paper_sheet(cover_copy, Rect2(136, 104, 688, 344))
-	_fold_corner(cover_copy, Vector2(820, 108), 23.0, FOLD)
-	_label(cover_copy, STORY_TITLE, Rect2(156, 137, 648, 74), 40, INK, true, true)
-	_label(cover_copy, "今晚开箱试演，纸妖从折页里钻了出来。\n用乐器把它们赶出台，守住台心三盏灯。", Rect2(170, 226, 620, 87), 23, INK, true)
-	var start := _menu_button(cover_copy, "开始练习", Rect2(381, 343, 198, 53), _start_tutorial, true)
+	_paper_sheet(cover_copy, Rect2(152, 100, 656, 355))
+	_fold_corner(cover_copy, Vector2(804, 104), 23.0, FOLD)
+	var seal := Panel.new()
+	seal.position = Vector2(443, 129)
+	seal.size = Vector2(74, 30)
+	seal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	seal.add_theme_stylebox_override("panel", _paper_skin(_seal_paper, Color("#f0d9b8")))
+	cover_copy.add_child(seal)
+	_label(seal, "第一关", Rect2(0, 0, 74, 30), 16, PAPER, true, true)
+	_label(cover_copy, "戏箱初开", Rect2(172, 164, 616, 70), 49, INK, true, true)
+	_rect(cover_copy, Rect2(345, 242, 270, 1), Color("#98523c69"))
+	_label(cover_copy, "今晚开箱试演，纸妖从折页里钻了出来。\n用乐器把它们赶出台，守住台心三盏灯。", Rect2(175, 255, 610, 76), 22, INK, true)
+	var start := _menu_button(cover_copy, "开始练习", Rect2(381, 349, 198, 53), _start_tutorial, true)
 	_focus_menu_button.call_deferred(start)
+
+func _build_chapter_caption() -> void:
+	chapter_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chapter_transition.add_child(chapter_caption)
+	var heading := _label(chapter_caption, CHAPTER_TWO_TITLE, Rect2(293, 122, 664, 86), 54, PAPER, true, true)
+	heading.add_theme_color_override("font_shadow_color", Color("#0c080a"))
+	heading.add_theme_constant_override("shadow_offset_y", 4)
+	_label(chapter_caption, "转屏借音", Rect2(485, 204, 280, 28), 17, GOLD, true)
+
+func _chapter_preview_cover() -> void:
+	var enter := _menu_button(cover_copy, "入场", Rect2(424, 692, 187, 52), _start_chapter_two.bind(true), true)
+	_menu_button(cover_copy, "返回主菜单", Rect2(636, 692, 187, 52), _return_menu)
+	_focus_menu_button.call_deferred(enter)
 
 func _pause_cover() -> void:
 	_label(cover_copy, "结束本局？" if confirming_exit else "已暂停", Rect2(268, 130, 424, 83), 48, PAPER, true, true)
@@ -473,9 +630,15 @@ func _menu_button(parent: Control, value: String, area: Rect2, callback: Callabl
 
 func _title_cover(focus_guide: bool) -> void:
 	_label(cover_copy, "锦衣 Studio「文脉新生」", Rect2(81, 94, 407, 43), 16, Color("#e6c5a3"))
-	var title := _label(cover_copy, "一曲退百妖", Rect2(76, 217, 590, 132), 88, PAPER, false, true)
-	title.add_theme_color_override("font_shadow_color", Color("#09130ed7"))
-	title.add_theme_constant_override("shadow_offset_y", 5)
+	var title := TextureRect.new()
+	title.name = "TitleWordmark"
+	title.texture = TITLE_WORDMARK
+	title.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	title.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	title.position = Vector2(71, 197)
+	title.size = Vector2(449, 150)
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cover_copy.add_child(title)
 	_label(cover_copy, "踩准鼓点，把纸怪推出戏台。\n用琵琶、唢呐和编钟守住三盏灯。", Rect2(81, 362, 495, 78), 21, Color("#dfd2b9"))
 	var start := _menu_button(cover_copy, "剧情模式", Rect2(81, 460, 246, 48), _open_story, true)
 	var trial := _menu_button(cover_copy, "守台试炼", Rect2(81, 515, 246, 48), _new_round)
@@ -499,12 +662,14 @@ func _focus_menu_button(button: Variant) -> void:
 func _result_cover() -> void:
 	var won := model.state == Model.State.WON
 	var story := mode == Mode.STORY
+	var second := model.chapter != null
 	var accent := VERMILION if won else Color("#6c402d")
 	_paper_sheet(cover_copy, Rect2(134, 85, 692, 378))
 	_fold_corner(cover_copy, Vector2(822, 89), 23.0, FOLD)
 	_label(cover_copy, "守台成功" if won else "灯火全灭", Rect2(155, 107, 650, 79), 46, INK, true, true)
 	if story and won:
-		_label(cover_copy, "纸妖退回戏箱，这一场守住了。", Rect2(160, 177, 640, 29), 19, INK, true)
+		var line := "屏后再无纸妖应声，台心灯火尚明。" if second else "纸妖退回戏箱，这一场守住了。"
+		_label(cover_copy, line, Rect2(160, 177, 640, 29), 19, INK, true)
 	_rect(cover_copy, Rect2(197, 211, 566, 1.0), Color("#97513971"))
 	var rate := roundi(100.0 * model.clean_notes / maxi(1, model.notes))
 	var stats := [["灯火", "%d/3" % model.lamps], ["踩拍率", "%d%%" % rate], ["合奏", str(model.ensembles)], ["最大连撞", str(model.best_chain)]]
@@ -513,6 +678,14 @@ func _result_cover() -> void:
 		_label(cover_copy, stats[index][1], Rect2(area.position + Vector2(0, 10), Vector2(148, 52)), 30, accent, true, true)
 		_label(cover_copy, stats[index][0], Rect2(area.position + Vector2(0, 65), Vector2(148, 24)), 15, INK, true, true)
 	var retry_text := ("重玩第一关" if won else "重试实战") if story else "再来一局"
+	if second:
+		retry_text = "重玩第二关" if won else "重试第二关"
+	if story and won and not second:
+		var next := _menu_button(cover_copy, "下一关", Rect2(390, 350, 180, 51), _next_chapter, true)
+		_menu_button(cover_copy, retry_text, Rect2(205, 350, 170, 51), _retry_result)
+		_menu_button(cover_copy, "返回主菜单", Rect2(585, 350, 170, 51), _return_menu)
+		_focus_menu_button.call_deferred(next)
+		return
 	var retry := _menu_button(cover_copy, retry_text, Rect2(279, 359, 192, 51), _retry_result, true)
 	_menu_button(cover_copy, "返回主菜单", Rect2(489, 359, 192, 51), _return_menu)
 	_focus_menu_button.call_deferred(retry)
@@ -563,15 +736,26 @@ func _guide_cover() -> void:
 
 func _update_hud() -> void:
 	var wave_info := model.wave_data()
-	wave_heading.text = STORY_TITLE if tutorial != null else wave_info.title
-	wave_counter.text = "%d/%d" % [tutorial.step + 1, Tutorial.STEPS.size()] if tutorial != null else "%d/%d" % [model.wave + 1, model.wave_count()]
+	var learning := tutorial != null
+	var second := model.chapter != null
+	wave_heading.visible = not story_intro
+	wave_heading.text = CHAPTER_TWO_TITLE if second else STORY_TITLE if learning else wave_info.title
+	wave_counter.visible = not story_intro and not learning and not second
+	wave_counter.text = "%d/%d" % [model.wave + 1, model.wave_count()]
 	lamp_label.text = "灯火  %d/3%s" % [model.lamps, "  ·  护灯" if model.shield else ""]
 	score_label.text = "分数  %04d" % model.score
-	lamp_label.visible = tutorial == null
-	score_label.visible = tutorial == null
-	hints.text = Tutorial.STEPS[tutorial.step] if tutorial != null else wave_info.hint
-	hints.visible = _live() and (tutorial != null or model.state == Model.State.PREPARE) and not hints.text.is_empty()
-	arena.show_practice_marker = tutorial != null and tutorial.step == Tutorial.Step.MOVE and _live()
+	lamp_label.visible = not story_intro and not learning and not model.practicing
+	score_label.visible = not story_intro and not learning and not model.practicing
+	hints.text = wave_info.hint
+	var live := _live()
+	hints.visible = live and not learning and not second and model.state == Model.State.PREPARE and not hints.text.is_empty()
+	lesson_sign.visible = live and (learning or second)
+	if lesson_sign.visible and learning:
+		lesson_heading.text = "%d/%d · %s" % [tutorial.step + 1, Tutorial.STEPS.size(), Tutorial.STEP_TITLES[tutorial.step]]
+		lesson_instruction.text = Tutorial.STEPS[tutorial.step]
+	elif lesson_sign.visible and second:
+		_update_screen_sign()
+	arena.show_practice_marker = live and learning and tutorial.step == Tutorial.Step.MOVE
 	for index in range(transfer.size()):
 		var card := transfer[index]
 		var selected := model.equipped == index
@@ -586,6 +770,27 @@ func _update_hud() -> void:
 	feedback_label.text = feedback if model.time < feedback_end else ""
 	hud.queue_redraw()
 
+func _update_screen_sign() -> void:
+	var chapter := model.chapter
+	var facing := "左" if chapter.side < 0 else "右"
+	if chapter.training:
+		lesson_heading.text = "试音 · 屏向%s" % facing
+		if chapter.practice_clear_at < INF:
+			lesson_instruction.text = "借音成功，准备守灯。"
+		elif chapter.side < 0:
+			lesson_instruction.text = "铜珠亮起时，用琵琶或唢呐打铜轴。"
+		else:
+			lesson_instruction.text = "打接音符，把右侧纸妖推出台。"
+		return
+	lesson_heading.text = "屏向%s · 纸妖 %d/4" % [facing, chapter.shadows_cleared(model.monsters)]
+	var warning := chapter.warning_side(model.phase, Model.PREP, Model.BEAT)
+	if warning != 0 and chapter.warning_active(model.monsters):
+		lesson_instruction.text = "纸妖将换到%s侧。" % ("左" if warning < 0 else "右")
+	elif model.state == Model.State.PREPARE:
+		lesson_instruction.text = "守住三盏灯，把屏后的纸妖借音推出台。"
+	else:
+		lesson_instruction.text = "踩拍打铜轴换向，打接音符借音。"
+
 func _arena_state_changed() -> void:
 	starting_view = model.state
 	if model.state in [Model.State.CHOOSE, Model.State.WON, Model.State.LOST]:
@@ -593,6 +798,10 @@ func _arena_state_changed() -> void:
 	_redraw_cover()
 
 func _process(delta: float) -> void:
+	if chapter_view != ChapterView.NONE:
+		if chapter_view == ChapterView.TRANSITION:
+			_advance_chapter(delta)
+		return
 	var was_live := _live()
 	if was_live:
 		if delta > 0.13:
@@ -623,6 +832,8 @@ func _process(delta: float) -> void:
 			tutorial.observe(model)
 		for event in model.events:
 			arena.push_event(event)
+			if event.kind in ["screen_turn", "screen_miss", "screen_borrow"]:
+				_screen_contact_feedback(event.kind)
 			if not muted:
 				if event.kind == "echo":
 					echo_audio.play()
@@ -636,6 +847,8 @@ func _process(delta: float) -> void:
 				_start_story_battle()
 			elif tutorial.step != previous_step:
 				feedback = ""
+		elif model.chapter != null and model.chapter.training and model.time >= model.chapter.practice_clear_at:
+			_start_chapter_two(false)
 	if model.state != starting_view and (not ending_wave or not arena.has_falling()):
 		_arena_state_changed()
 	arena.acting = _live()
@@ -645,6 +858,21 @@ func _process(delta: float) -> void:
 	_update_hud()
 	queue_redraw()
 	arena.queue_redraw()
+
+func _screen_contact_feedback(kind: String) -> void:
+	match kind:
+		"screen_turn":
+			feedback = "已换向"
+			screen_audio.pitch_scale = 1.37
+		"screen_miss":
+			feedback = "偏拍"
+			screen_audio.pitch_scale = 0.64
+		"screen_borrow":
+			feedback = "借音"
+			screen_audio.pitch_scale = 1.04
+	feedback_end = model.time + 0.57
+	if not muted:
+		screen_audio.play()
 
 func _attack(direction: Vector2) -> void:
 	var late := clampf((Time.get_ticks_usec() - last_tick_usec) / 1000000.0, 0.0, 0.025)
@@ -659,6 +887,14 @@ func _attack(direction: Vector2) -> void:
 	feedback_end = model.time + 0.57
 
 func _input(event: InputEvent) -> void:
+	if chapter_view == ChapterView.TRANSITION:
+		if not chapter_suspended and event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_ESCAPE:
+			_show_chapter_preview()
+		get_viewport().set_input_as_handled()
+		return
+	if chapter_view == ChapterView.PREVIEW and event is InputEventKey and event.echo:
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var key: int = event.physical_keycode
 		if key == KEY_ESCAPE:
@@ -683,12 +919,17 @@ func _input(event: InputEvent) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if _live() and event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var local := (arena.make_input_local(event) as InputEventMouseButton).position
-		if Rect2(Vector2.ZERO, STAGE_SIZE).has_point(local):
-			_attack(arena.projection.to_world(local) - model.position)
+		var world := arena.projection.to_world(local)
+		var on_stage := Model.FIELD.has_point(world) if model.chapter != null else Rect2(Vector2.ZERO, STAGE_SIZE).has_point(local)
+		if on_stage:
+			_attack(world - model.position)
 
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, SIZE), Color("#0c1612"))
+	if chapter_view == ChapterView.TRANSITION:
+		draw_set_transform_matrix(chapter_transition.chest_camera())
 	draw_texture_rect_region(CHEST_UI, Rect2(73, 710, 1104, 69), BASE_ART, Color(0.62, 0.55, 0.48))
+	draw_set_transform(Vector2.ZERO)
 
 func _draw_chest_hud() -> void:
 	hud.draw_texture_rect_region(CHEST_UI, Rect2(73, 37, 1104, 54), BEAM_ART, Color(0.78, 0.72, 0.66))

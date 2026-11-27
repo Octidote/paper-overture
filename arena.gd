@@ -4,12 +4,16 @@ const Model = preload("res://stage_model.gd")
 const StageProjection = preload("res://stage_projection.gd")
 const PaperWaves = preload("res://paper_waves.gd")
 const Tutorial = preload("res://tutorial.gd")
+const ChapterTwo = preload("res://chapter_two.gd")
+const FoldingScreen = preload("res://folding_screen.gd")
 const GOLD := Color("#f9cf89")
 const ATTACK_POSE_TIME := 0.21
 const REACTION_TIME := 0.12
 const LANDING_TIME := 0.22
 const CHEST = preload("res://assets/chest-stage.jpg")
 const PAPER_SHEET = preload("res://assets/chest-scenery.png")
+const THEATRE = preload("res://assets/chapter-two-stage.png")
+const THEATRE_SIZE := Vector2(1250, 780)
 const SCENERY := [
 	{"source": Rect2(120, 77, 300, 353), "foot": Vector2(235, 91), "size": Vector2(56, 73), "wave": 0, "edge": StageProjection.Edge.REAR, "delay": 0.11},
 	{"source": Rect2(493, 177, 503, 199), "foot": Vector2(497, 106), "size": Vector2(473, 86), "wave": 1, "edge": StageProjection.Edge.REAR, "delay": 0.18},
@@ -22,6 +26,8 @@ const SCENERY := [
 var model: Model
 var projection := StageProjection.new()
 var _paper_waves := PaperWaves.new(self, projection)
+var _folding_screen := FoldingScreen.new(self)
+var _theatre := false
 var attack_pose: Model.Shot
 var ui_font: Font
 var effects: Array[Dictionary] = []
@@ -31,6 +37,15 @@ var cursor := Vector2.ZERO
 var show_cursor := false
 var show_practice_marker := false
 var beat_clock := 0.0
+var scenery_fold := 0.0
+var lamp_light := 1.0
+
+func use_theatre(enabled: bool) -> void:
+	if _theatre == enabled:
+		return
+	_theatre = enabled
+	projection = StageProjection.new(Vector2(226, 422), Vector2(1024, 422), Vector2(1124, 677), Vector2(126, 677)) if enabled else StageProjection.new()
+	_paper_waves = PaperWaves.new(self, projection)
 
 func push_event(event: Dictionary) -> void:
 	if event.kind == "echo":
@@ -129,6 +144,10 @@ func _draw_scenery(incoming: PackedVector2Array) -> void:
 				alpha = lerpf(0.55, 0.90, phase)
 		var warning := warnings.has(index)
 		var bend := sin(model.time * (24.0 if warning else 1.8) + float(prop.delay) * 9.0) * (0.065 if warning else 0.009)
+		var packing := smoothstep(float(prop.delay) * 0.30, 1.0, scenery_fold)
+		entrance *= lerpf(1.0, 0.035, packing)
+		alpha *= 1.0 - packing
+		bend += packing * (-0.28 if index % 2 == 0 else 0.28)
 		var sizes: Vector2 = prop.size
 		draw_set_transform(prop.foot, bend, Vector2(lerpf(0.78, 1.0, entrance), entrance))
 		var tone := Color(1.05, 0.95, 0.80, alpha + 0.10) if warning else Color(0.94, 0.93, 0.85, alpha)
@@ -137,19 +156,26 @@ func _draw_scenery(incoming: PackedVector2Array) -> void:
 
 func _draw() -> void:
 	# The floor is enlarged vertically while the rim and chest well keep separate depth.
-	_chest_band(0, 98, 0, 203)
-	_chest_band(98, 372, 203, 443)
-	_chest_band(523, 37, 766, 175)
+	if _theatre:
+		draw_texture_rect(THEATRE, Rect2(Vector2.ZERO, THEATRE_SIZE), false)
+	else:
+		_chest_band(0, 98, 0, 203)
+		_chest_band(98, 372, 203, 443)
+		_chest_band(523, 37, 766, 175)
 	if model == null:
-		_chest_band(470, 53, 646, 120)
+		if not _theatre:
+			_chest_band(470, 53, 646, 120)
 		return
 	var incoming := model.incoming(0.66)
 	for effect in effects:
 		if effect.kind == "out" and StageProjection.near_edge(effect.position) == StageProjection.Edge.REAR:
 			_draw_effect(effect)
-	_draw_scenery(incoming)
-	var boundary := PackedVector2Array([StageProjection.REAR_LEFT, StageProjection.REAR_RIGHT, StageProjection.FRONT_RIGHT, StageProjection.FRONT_LEFT, StageProjection.REAR_LEFT])
-	draw_polyline(boundary, Color("#f4c77a9d"), 1.1, true)
+	if _theatre:
+		draw_polyline(projection.rim, Color("#f4c77a86"), 1.1, true)
+		_draw_screen_mechanism()
+	else:
+		_draw_scenery(incoming)
+		draw_polyline(projection.rim, Color("#f4c77a9d"), 1.1, true)
 	_draw_lamp_ground()
 	if show_practice_marker:
 		_floor_disc(Tutorial.MARKER, Tutorial.MARKER_RADIUS, Color("#edcb7038"))
@@ -172,13 +198,14 @@ func _draw() -> void:
 			"player": _draw_player()
 			"monster": _draw_monster(actor.monster)
 			"lamp": _draw_lamp(actor.index)
-	_chest_band(470, 53, 646, 120)
+	if not _theatre:
+		_chest_band(470, 53, 646, 120)
 	for effect in effects:
 		if effect.kind != "out" or StageProjection.near_edge(effect.position) != StageProjection.Edge.REAR:
 			_draw_effect(effect)
 	if acting and model.state == Model.State.PREPARE and ui_font != null:
 		var left := maxi(1, ceili((Model.PREP - model.phase) / Model.BEAT))
-		var center := Vector2(480, 102)
+		var center := Vector2(625, 278) if _theatre else Vector2(480, 102)
 		var origin := center + Vector2(-23, 13)
 		draw_string(ui_font, origin + Vector2(1, 2), str(left), HORIZONTAL_ALIGNMENT_CENTER, 46, 41, Color("#172019"))
 		draw_string(ui_font, origin, str(left), HORIZONTAL_ALIGNMENT_CENTER, 46, 41, GOLD)
@@ -186,6 +213,55 @@ func _draw() -> void:
 		var screen_cursor := projection.to_screen(cursor)
 		arc_ring(screen_cursor, 7.0, Color("#ffdfa1bc"), 1.0)
 		draw_cross(screen_cursor, Color("#ffdfa188"))
+
+func _draw_screen_mechanism() -> void:
+	var chapter := model.chapter
+	var mount := projection.to_screen(ChapterTwo.AXIS)
+	var inlet := projection.to_screen(ChapterTwo.INLET)
+	var blend := smoothstep(chapter.turned_at, chapter.turned_at + 0.24, model.time)
+	var turn := lerpf(-chapter.side, chapter.side, blend)
+	_folding_screen.draw(Vector2.ZERO, 1.0, turn,
+		Transform2D(0.0, Vector2.ONE * 0.77, 0.0, mount - Vector2(0, 123)), false)
+	draw_set_transform(Vector2.ZERO)
+	var active := Color("#f6ce82")
+	var route := ChapterTwo.route(chapter.side)
+	for index in range(route.size() - 1):
+		var a := projection.to_screen(route[index])
+		var b := projection.to_screen(route[index + 1])
+		var segment := a.distance_to(b)
+		for dash in range(0, maxi(1, int(segment)), 12):
+			draw_line(a.move_toward(b, dash), a.move_toward(b, dash + 6.0), Color(active, 0.39), 1.8, true)
+	for side in [-1, 1]:
+		var point := projection.to_screen(ChapterTwo.exit_point(side))
+		var tint := active if side == chapter.side else Color("#78614a")
+		paper(tint, [point + Vector2(-7 * side, -6), point + Vector2(6 * side, 0), point + Vector2(-7 * side, 6)])
+	var can_turn := Model.beat_near(beat_clock) and acting
+	var target := Vector2.ZERO
+	if show_cursor and acting and model.equipped < 2:
+		var reach: float = model.instrument(model.equipped).reach
+		target = ChapterTwo.pickup(model.position, model.position.direction_to(cursor), reach * (1.10 if can_turn else 1.0))
+	_folding_screen.draw_rotary(mount, 1.0, turn)
+	draw_arc(mount, 20.0, 0, TAU, 32, active if can_turn else Color("#a96e43"), 2.6 if target.x == ChapterTwo.Device.AXIS else 1.2, true)
+	var seal := [inlet + Vector2(0, -16), inlet + Vector2(18, 0), inlet + Vector2(0, 16), inlet + Vector2(-18, 0)]
+	paper(Color("#602a27"), seal)
+	seal.append(seal[0])
+	draw_polyline(PackedVector2Array(seal), active, 2.8 if target.x == ChapterTwo.Device.INLET else 1.6, true)
+	draw_arc(inlet + Vector2(0, 2), 6.0, -2.7, 0.3, 15, Color("#ffdca0"), 1.3, true)
+	draw_line(inlet + Vector2(4, 1), inlet + Vector2(3, -7), active, 1.2, true)
+	_draw_theatre_label(mount + Vector2(42, 6), "铜轴", active)
+	_draw_theatre_label(inlet + Vector2(0, 31), "接音符", active)
+	var warning := chapter.warning_side(model.phase, Model.PREP, Model.BEAT)
+	if warning != 0 and chapter.warning_active(model.monsters):
+		var pulse := 0.48 + 0.38 * sin(model.phase / Model.BEAT * TAU)
+		for point in ChapterTwo.MOVING_SHADOWS:
+			_floor_arc(ChapterTwo.shadow_point(point, warning), 24, 0, TAU, 0, Color(1.0, 0.68, 0.39, pulse), 2.4)
+
+func _draw_theatre_label(at: Vector2, value: String, tint: Color) -> void:
+	if ui_font == null:
+		return
+	var left := at + Vector2(-44, 0)
+	draw_string_outline(ui_font, left, value, HORIZONTAL_ALIGNMENT_CENTER, 88, 15, 5, Color("#1c1815"))
+	draw_string(ui_font, left, value, HORIZONTAL_ALIGNMENT_CENTER, 88, 15, tint)
 
 func draw_cross(at: Vector2, tint: Color) -> void:
 	draw_line(at + Vector2(-4, 0), at + Vector2(4, 0), tint)
@@ -205,7 +281,7 @@ func _draw_lamp_ground() -> void:
 	for index in range(model.lamps):
 		var anchor := _lamp_position(index)
 		for radius in range(83, 23, -13):
-			_floor_disc(anchor, float(radius), Color(1.0, 0.52, 0.12, 0.031))
+			_floor_disc(anchor, float(radius) * lerpf(0.45, 1.0, lamp_light), Color(1.0, 0.52, 0.12, 0.031 * lamp_light))
 
 func _draw_lamp(index: int) -> void:
 	var anchor := projection.to_screen(_lamp_position(index))
@@ -218,12 +294,26 @@ func _draw_lamp(index: int) -> void:
 	draw_arc(Vector2(0, -10), 9.5, 0, PI, 16, stand, 1.4, true)
 	if lit:
 		var flame := Vector2(0, -17)
-		draw_circle(flame, 17.5, Color("#ff9f3929"))
-		draw_circle(flame, 10.5 + sin(model.phase * 11.0 + index) * 1.5, Color("#ff9e3d64"))
-		paper(Color("#fff0b4"), [flame + Vector2(-4, 4), flame + Vector2(-2, -4), flame + Vector2(1, -10), flame + Vector2(5, 3)])
+		var spread := lerpf(0.45, 1.0, lamp_light)
+		draw_circle(flame, 17.5 * spread, Color(1.0, 0.62, 0.22, 0.16 * lamp_light))
+		draw_circle(flame, (10.5 + sin(model.phase * 11.0 + index) * 1.5) * spread, Color(1.0, 0.62, 0.24, 0.39 * lamp_light))
+		paper(Color(1.0, 0.94, 0.71, lamp_light), [flame + Vector2(-4, 4) * spread,
+			flame + Vector2(-2, -4) * spread, flame + Vector2(1, -10) * spread, flame + Vector2(5, 3) * spread])
 	draw_set_transform(Vector2.ZERO)
 
 func _draw_monster(monster: Model.Monster) -> void:
+	if monster.sheltered:
+		var feet := projection.to_screen(monster.position)
+		_floor_arc(monster.position, 20.0, 0, TAU, 0, Color("#cf986a91"), 1.8)
+		draw_set_transform(feet - Vector2(0, 14))
+		var shadow := [Vector2(-16, 7), Vector2(-18, -11), Vector2(-11, -22), Vector2(-3, -14),
+			Vector2(5, -15), Vector2(13, -22), Vector2(19, -9), Vector2(15, 8), Vector2(1, 15)]
+		paper(Color("#251924"), shadow)
+		draw_polyline(PackedVector2Array(shadow + [shadow[0]]), Color("#c08972"), 1.5, true)
+		draw_line(Vector2(-10, -5), Vector2(-3, -2), Color("#ffaa69"), 2.0, true)
+		draw_line(Vector2(4, -2), Vector2(11, -5), Color("#ffaa69"), 2.0, true)
+		draw_set_transform(Vector2.ZERO)
+		return
 	var pushed := monster.velocity.length() > 100.0
 	var scale_factor := projection.scale_at(monster.position) * _mask_scale(monster.kind)
 	if pushed:
@@ -394,6 +484,21 @@ func _draw_effect(effect: Dictionary) -> void:
 	var at := projection.to_screen(world)
 	var tint := Color(GOLD, 0.9 * (1.0 - fraction))
 	match effect.kind:
+		"screen_turn", "screen_miss":
+			var color := GOLD if effect.kind == "screen_turn" else Color("#9b715e")
+			arc_ring(at, 18.0 + 26.0 * fraction, Color(color, 1.0 - fraction), 2.5)
+		"screen_borrow":
+			var points := ChapterTwo.route(effect.side)
+			var progress := clampf(float(effect.age) / ChapterTwo.BORROW_DELAY, 0.0, 1.0) * (points.size() - 1)
+			for index in range(mini(ceili(progress), points.size() - 1)):
+				var a := projection.to_screen(points[index])
+				var b := projection.to_screen(points[index].lerp(points[index + 1], minf(progress - index, 1.0)))
+				draw_line(a, b, Color(1.0, 0.56, 0.22, 0.27 * (1.0 - fraction)), 9.0, true)
+				draw_line(a, b, Color(GOLD, 1.0 - fraction), 2.8, true)
+		"screen_swap":
+			var from := projection.to_screen(effect.from)
+			_draw_torn_paper(from, from.direction_to(at), fraction, Color("#ae8c9b"), false, false, 4)
+			arc_ring(at, 13.0 + fraction * 20.0, Color("#e9ba847e").lerp(Color.TRANSPARENT, fraction), 1.8)
 		"chain":
 			if ui_font != null:
 				var label := "%d 连撞" % effect.count
@@ -447,7 +552,8 @@ func _draw_fall(world: Vector2, direction: Vector2, kind: int, age: float) -> vo
 			tucked.y = impact.y - 15.0 - 15.0 * sin(PI * travel) + 12.0 * travel * travel
 		StageProjection.Edge.FRONT:
 			tucked.y = impact.y + 14.0 + 71.0 * travel * travel
-	tucked = tucked.clamp(Vector2(16, 16), Vector2(944, 542))
+	var extent := THEATRE_SIZE if _theatre else Vector2(960, 560)
+	tucked = tucked.clamp(Vector2(16, 16), extent - Vector2(16, 18))
 	if age < LANDING_TIME:
 		var turn_scale := _mask_scale(kind) * lerpf(1.0, 0.58, travel)
 		var fold := cos(travel * 4.7) * 0.86 + 0.14

@@ -100,6 +100,28 @@ def chest_drop(time):
     return body + wood + scraps
 
 
+def chapter_transition(time):
+    floor = 0.0
+    if 0 <= time < 0.42:
+        frame = round(time * RATE)
+        fold = sine(2.1, time) ** 2
+        floor = (0.09 * grain(frame) + 0.05 * grain(frame - 1)) * fold
+    if 0.48 < time < 1.46:
+        hinge = time - 0.48
+        bearing = sine(152, hinge) + 0.30 * sine(231, hinge)
+        floor += 0.043 * bearing * sine(0.51, hinge) ** 2 * (0.7 + 0.3 * sine(21, hinge))
+    if time >= 1.48:
+        floor += 0.74 * chest_drop(time - 1.48)
+    if time >= 1.66:
+        strike = time - 1.66
+        ring = 0.18 * sine(1392, strike) + 0.12 * sine(2167, strike) + 0.06 * sine(2791, strike)
+        floor += 0.29 * wood_chain(strike) + ring * math.exp(-strike * 39)
+        floor += (0.092 * sine(813, strike) + 0.033 * sine(1229, strike)) * math.exp(-strike * 4.5)
+    if time >= 2.55:
+        floor += 0.29 * pluck(time - 2.55, 293.66) + 0.17 * pluck(time - 2.83, 440)
+    return floor
+
+
 def write_clip(name, seconds, source):
     total = round(RATE * seconds)
     samples = array("h")
@@ -117,14 +139,19 @@ def write_clip(name, seconds, source):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--impact-only", action="store_true")
-    if not parser.parse_args().impact_only:
+    parser.add_argument("--transition-only", action="store_true")
+    args = parser.parse_args()
+    if not args.impact_only and not args.transition_only:
         write_clip("backing", 15.0, backing)
         write_clip("pipa", 0.44, pipa)
         write_clip("suona", 0.31, suona)
         write_clip("bells", 0.78, bells)
         write_clip("ensemble", 0.45, lambda t: 0.70 * bells(t) + 0.44 * drum(t, True))
         write_clip("impact", 0.16, lambda t: 0.34 * drum(t, False))
-    write_clip("paper-hit", 0.092, paper_hit)
-    write_clip("paper-beat", 0.148, paper_beat)
-    write_clip("wood-chain", 0.085, wood_chain)
-    write_clip("chest-drop", 0.205, chest_drop)
+    if not args.transition_only:
+        write_clip("paper-hit", 0.092, paper_hit)
+        write_clip("paper-beat", 0.148, paper_beat)
+        write_clip("wood-chain", 0.085, wood_chain)
+        write_clip("chest-drop", 0.205, chest_drop)
+    if not args.impact_only:
+        write_clip("chapter-transition", 3.20, chapter_transition)

@@ -4,12 +4,13 @@ const Model = preload("res://stage_model.gd")
 const MARKER := Vector2(355, 330)
 const MARKER_RADIUS := 25.0
 const RESET_DELAY := 0.82
+const STEP_TITLES := ["走位", "出招", "踩拍", "琵琶", "编钟"]
 const STEPS := [
-	"用 WASD 或方向键，走到台面上的圆圈。",
-	"鼠标指向纸怪，左键吹唢呐，把它推出台沿。",
-	"箱盖铜珠亮起时，左键出招命中纸怪。",
-	"按 1 或点木牌切到琵琶，瞄准一列纸怪，让一道音浪穿过两只。",
-	"按 3 或点木牌切到编钟，敲一声，同时命中左右两只纸怪。",
+	"用 WASD 或方向键走进台面圆圈。",
+	"瞄准纸怪，左键吹唢呐，把它推出台沿。",
+	"铜珠亮起时出招，打中纸怪。",
+	"按 1 或点琵琶木牌，让一道音浪穿过两只纸怪。",
+	"按 3 或点编钟木牌，一次敲中左右两只纸怪。",
 ]
 
 enum Step { MOVE, AIM, BEAT, PIPA, BELLS }

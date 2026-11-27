@@ -3,23 +3,38 @@ extends SceneTree
 const Model = preload("res://stage_model.gd")
 const Stage = preload("res://stage.gd")
 const Tutorial = preload("res://tutorial.gd")
+const SCENE = preload("res://stage.tscn")
+const Transition = preload("res://chapter_transition.gd")
 
 var stage: Stage
 var failures := 0
 var capture := "--capture" in OS.get_cmdline_user_args()
 var sound := "--sound" in OS.get_cmdline_user_args()
+var skip := "--skip-transition" in OS.get_cmdline_user_args()
+var real_time := "--real-time" in OS.get_cmdline_user_args()
 
 func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
-	stage = Stage.new()
+	stage = SCENE.instantiate() as Stage
 	root.add_child(stage)
 	stage.set_process(false)
 	stage._toggle_sound()
 	await _checkpoint("menu")
+	if capture:
+		var backdrop := stage.title_backdrop
+		backdrop.set_process(false)
+		backdrop._move_layers(Vector2(0, backdrop.size.y - 1.0), true, 1.0)
+		await _checkpoint("menu-parallax-left")
+		backdrop._move_layers(Vector2(backdrop.size.x - 1.0, 0), true, 1.0)
+		await _checkpoint("menu-parallax-right")
+		backdrop._move_layers(Vector2.ZERO, false, 1.0)
+		backdrop.set_process(true)
 	_click(_button("剧情模式"))
 	_check(stage.story_intro and not stage._live(), "Mouse opens the story playbill")
+	_check(not stage.wave_heading.visible and not stage.wave_counter.visible and not stage.score_label.visible
+		and not stage.lesson_sign.visible, "The opening playbill hides combat stats and the practice sign")
 	await _checkpoint("intro")
 	_key(KEY_ESCAPE)
 	await process_frame
@@ -30,22 +45,26 @@ func _run() -> void:
 	await _checkpoint("move")
 	var game := stage.model
 	_check(game.practicing and stage.tutorial.step == Tutorial.Step.MOVE and stage.arena.show_practice_marker, "First lesson shows the movement marker")
+	_check_lesson_sign(Tutorial.Step.MOVE)
 
 	stage._lose_focus()
 	var paused_at := game.time
 	_ticks(12)
 	_check(stage.paused and game.time == paused_at, "Losing focus freezes the active lesson")
+	_check(not stage.lesson_sign.visible, "The sign is hidden while the pause cover is up")
 	_click(_button("返回主菜单"))
 	_check(stage.confirming_exit and stage.paused, "Quitting a run asks for confirmation")
 	_key(KEY_ESCAPE)
 	_check(not stage.confirming_exit and stage.paused, "Cancel keeps the active lesson")
 	_click(_button("继续"))
+	_check_lesson_sign(Tutorial.Step.MOVE)
 	for count in range(100):
 		game.tick(Model.STEP, game.position.direction_to(Tutorial.MARKER) if game.position.distance_to(Tutorial.MARKER) > 3.0 else Vector2.ZERO)
 		_ticks(1)
 		if stage.tutorial.step == Tutorial.Step.AIM:
 			break
 	_check(stage.tutorial.step == Tutorial.Step.AIM, "Moving to the marker starts aiming")
+	_check_lesson_sign(Tutorial.Step.AIM)
 	if stage.tutorial.target_ids.is_empty():
 		quit(1)
 		return
@@ -55,9 +74,11 @@ func _run() -> void:
 	_shoot(Vector2(545, 330))
 	_ticks(160)
 	_check(stage.tutorial.step == Tutorial.Step.AIM and stage.tutorial.target_ids[0] == first_target, "A miss remains on the same input")
+	_check_lesson_sign(Tutorial.Step.AIM)
 	_shoot(game.monsters[0].position)
 	_ticks(180)
 	_check(stage.tutorial.step == Tutorial.Step.BEAT, "Suona sends the practice target out")
+	_check_lesson_sign(Tutorial.Step.BEAT)
 	await _checkpoint("beat")
 
 	game.phase = 8 * Model.BEAT + 0.22
@@ -69,6 +90,7 @@ func _run() -> void:
 	_shoot(game.monsters[0].position)
 	_ticks(74)
 	_check(stage.muted and stage.tutorial.step == Tutorial.Step.PIPA, "A genuine beat hit advances while muted")
+	_check_lesson_sign(Tutorial.Step.PIPA)
 	await _checkpoint("pipa")
 
 	_shoot(game.monsters[0].position)
@@ -78,11 +100,14 @@ func _run() -> void:
 	_shoot(game.monsters[0].position)
 	_ticks(85)
 	_check(stage.tutorial.step == Tutorial.Step.BELLS, "One pipa shot hits both targets")
+	_check_lesson_sign(Tutorial.Step.BELLS)
 	await _checkpoint("bells")
 	_click(stage.transfer[2])
 	_shoot(game.monsters[0].position)
 	_ticks(85)
 	_check(stage.tutorial == null and stage.model.lamps == 3 and stage.model.wave_count() == 2, "Bells complete training and light all three lamps")
+	_check(not stage.lesson_sign.visible and stage.wave_counter.visible and stage.score_label.visible,
+		"Combat hides the practice sign and restores regular stats")
 	_check(stage.model.wave_data().spawns.size() == 13, "Story uses the first four spawn groups")
 
 	_ticks(265)
@@ -90,6 +115,7 @@ func _run() -> void:
 		stage.model.spawn(Model.LAMP, 0)
 	_ticks(1)
 	_check(stage.model.state == Model.State.LOST and _button("重试实战") != null, "Losing all lamps offers a battle retry")
+	_check(_button("下一关") == null, "A defeat cannot enter the next chapter")
 	await _checkpoint("failure")
 	_click(_button("重试实战"))
 	_check(stage.tutorial == null and stage.model.lamps == 3 and stage.model.state == Model.State.PREPARE, "Retry skips training and resets lamps")
@@ -100,8 +126,17 @@ func _run() -> void:
 	_check(stage.model.state == Model.State.WON and stage.model.choices == 1 and stage.cover.visible, "Won both waves, chose once, and opened the result")
 	_check(_button("重玩第一关") != null, "The story result can replay the level")
 	await _checkpoint("result")
+	await _play_transition()
+	_click(_button("入场"))
+	_check(stage.model.chapter != null and stage.model.practicing, "Completing chapter one leads to playable chapter-two practice")
+	_key(KEY_ESCAPE)
 	_click(_button("返回主菜单"))
+	_click(_button("结束本局"))
 	await _checkpoint("returned")
+	_check(stage.chapter_view == Stage.ChapterView.NONE and not stage.chapter_transition.visible and stage.arena.visible,
+		"Returning clears the cutscene and restores the arena")
+	_check(stage.arena.position == Stage.STAGE_AT and stage.arena.scale == Vector2.ONE * Stage.STAGE_SCALE
+		and stage.arena.lamp_light == 1.0, "Returning restores the normal camera and lamp lighting")
 	_click(_button("守台试炼"))
 	_check(stage.mode == Stage.Mode.TRIAL and stage.model.wave_count() == 5, "Mouse still opens all five trial waves")
 	await create_timer(0.12).timeout
@@ -114,8 +149,79 @@ func _run() -> void:
 	stage.queue_free()
 	await process_frame
 	if failures == 0:
-		print("PASS story entrances, five lessons, retries, focus pause, two waves and return to trial. Audio driver: ", AudioServer.get_driver_name())
+		print("PASS story entrances, five lessons, retries, two waves, chapter transition and return to trial. Audio driver: ", AudioServer.get_driver_name())
 	quit(1 if failures else 0)
+
+func _check_lesson_sign(step: int) -> void:
+	var heading := "%d/%d · %s" % [step + 1, Tutorial.STEPS.size(), Tutorial.STEP_TITLES[step]]
+	_check(stage.lesson_sign.visible and not stage.hints.visible and not stage.wave_counter.visible,
+		"Practice shows one sign and leaves the arena clear")
+	_check(stage.lesson_heading.text == heading and stage.lesson_instruction.text == Tutorial.STEPS[step],
+		"The sign describes the current lesson")
+	for label in [stage.lesson_heading, stage.lesson_instruction]:
+		_check(label.get_rect().end.x <= stage.lesson_sign.size.x - 10.0 and label.get_rect().end.y <= stage.lesson_sign.size.y,
+			"Both lines fit on the practice sign")
+
+func _play_transition() -> void:
+	var game := stage.model
+	var before := [game.position, game.phase, game.notes, game.equipped, game.lamps]
+	var next := _button("下一关")
+	_check(next != null and next.has_focus(), "Story victory focuses Next Chapter")
+	if sound:
+		_key(KEY_ENTER)
+	else:
+		_click(next)
+	_check(stage.chapter_view == Stage.ChapterView.TRANSITION and not stage._live(), "Next Chapter starts the cutscene once")
+	_check(stage.chapter_audio.playing == sound, "The cutscene respects the sound setting")
+	_check(is_equal_approx(stage.chapter_audio.stream.get_length(), Transition.END), "Music and picture share the cutscene length")
+	_ticks(15)
+	_click(next)
+	_key(KEY_3)
+	_key(KEY_SPACE)
+	_check(stage.chapter_transition.elapsed > 0.0 and not stage.chapter_suspended, "Repeated input cannot restart the cutscene")
+	var stamp := stage.chapter_transition.elapsed
+	stage._lose_focus()
+	_ticks(20)
+	_check(stage.chapter_transition.elapsed == stamp and stage.chapter_suspended, "The cutscene freezes on focus loss")
+	_check(not sound or stage.chapter_audio.stream_paused, "The cutscene audio freezes on focus loss")
+	stage._gain_focus()
+	_ticks(1)
+	_check(stage.chapter_transition.elapsed > stamp and not stage.chapter_audio.stream_paused, "Focus gain resumes the cutscene")
+	if skip:
+		_key(KEY_ESCAPE)
+	elif real_time:
+		var remaining := Transition.END - stage.chapter_transition.elapsed
+		var started := Time.get_ticks_msec()
+		stage.set_process(true)
+		while stage.chapter_view == Stage.ChapterView.TRANSITION and Time.get_ticks_msec() - started < 5600:
+			await process_frame
+		stage.set_process(false)
+		var seconds := (Time.get_ticks_msec() - started) / 1000.0
+		_check(absf(seconds - remaining) <= 0.25, "The cutscene reaches preview in real time")
+		print("Live cutscene playback: ", seconds, " seconds after focus tests")
+	else:
+		for checkpoint in [[0.2, "folding"], [0.95, "lid-edge"], [1.19, "lid-lowering"],
+				[1.51, "lid-closed"], [1.88, "match-push"], [2.0799, "match-clasp"], [2.08, "match-axis"],
+				[2.37, "reveal"], [3.02, "chapter-caption"], [Transition.END, "chapter-finished"]]:
+			stage._process(float(checkpoint[0]) - stage.chapter_transition.elapsed)
+			if checkpoint[1] == "match-clasp":
+				var projected := stage.chapter_transition.chest_transform() * Transition.CLASP_REFLECTION
+				_check(projected.distance_to(Transition.SIZE * 0.5) < 0.1
+					and stage.arena.transform.is_equal_approx(stage.chapter_transition.chest_transform()),
+					"The clasp reaches the centre with the arena on the same camera")
+			if checkpoint[1] == "match-axis":
+				var projected := stage.chapter_transition.theatre_camera() * Transition.SCREEN_AXIS
+				_check(projected.distance_to(Transition.SIZE * 0.5) < 0.1, "The screen axis continues from the clasp position")
+			if checkpoint[1] == "chapter-caption":
+				_check(stage.chapter_caption.modulate.a > 0.0 and stage.chapter_caption.modulate.a < 1.0,
+					"The caption fades in while the reveal is still playing")
+			await _checkpoint(checkpoint[1])
+	_check(stage.chapter_view == Stage.ChapterView.PREVIEW and not stage.chapter_audio.playing,
+		"Cutscene finish and skip both land on the preview with audio stopped")
+	_check([game.position, game.phase, game.notes, game.equipped, game.lamps] == before, "The cutscene leaves the completed battle frozen")
+	_check(_button("入场") != null and _button("返回主菜单") != null and _button("下一关") == null,
+		"The reveal offers entry into chapter two or a return to the menu")
+	await _checkpoint("chapter-preview")
 
 func _play_battle() -> void:
 	var game := stage.model
