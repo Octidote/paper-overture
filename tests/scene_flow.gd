@@ -8,10 +8,12 @@ func _initialize() -> void:
 
 func _check_scene() -> void:
 	var stage = SCENE.instantiate()
+	var config_path := OS.get_temp_dir().path_join("paper-overture-settings-%d.cfg" % OS.get_process_id())
+	stage.settings_path = config_path
 	root.add_child(stage)
 	stage.set_process(false)
 	await process_frame
-	if not _focus_is("剧情模式"):
+	if stage.muted or stage.fullscreen or not _focus_is("剧情模式") or _button(stage.cover_copy, "玩法说明") != null:
 		_fail("The title did not focus Story.")
 		return
 	if not _check_title_motion(stage.title_backdrop):
@@ -23,20 +25,14 @@ func _check_scene() -> void:
 		_fail("Tab did not reach the trial entry.")
 		return
 	_key(KEY_TAB)
-	if not _focus_is("玩法说明"):
-		_fail("Tab did not reach the title guide.")
+	if not _focus_is("设置"):
+		_fail("Tab did not reach Settings.")
 		return
 	_key(KEY_ENTER)
 	await process_frame
-	if not stage.showing_guide or stage.title_backdrop.track_pointer or not _focus_is("返回"):
-		_fail("Enter did not open the guide and pause the portrait tracking.")
+	if not stage.showing_settings or stage.title_backdrop.track_pointer or not _focus_is("声音开"):
+		_fail("Enter did not open Settings and focus the sound control.")
 		return
-	_key(KEY_SPACE)
-	await process_frame
-	if stage.showing_guide or not stage.title_backdrop.track_pointer or not _focus_is("玩法说明"):
-		_fail("Space did not return to the same menu item.")
-		return
-	_key(KEY_TAB)
 	_key_event(KEY_SPACE, true)
 	var sound := root.gui_get_focus_owner() as Button
 	var keyboard_press := sound.get_theme_stylebox("pressed") as StyleBoxTexture
@@ -44,7 +40,7 @@ func _check_scene() -> void:
 		_fail("Keyboard activation away from the pointer did not use the non-hover press state.")
 		return
 	_key_event(KEY_SPACE, false)
-	if not stage.muted or not _focus_is("声音关"):
+	if not stage.muted or not _focus_is("声音关") or stage.sound_button.text != "声音关":
 		_fail("Space did not mute audio while keeping the same focus.")
 		return
 	_click(root.gui_get_focus_owner() as Button)
@@ -54,6 +50,34 @@ func _check_scene() -> void:
 	_move_pointer(Vector2(10, 10))
 	if sound.get_draw_mode() != BaseButton.DRAW_NORMAL:
 		_fail("The clicked button retained the hover state after the pointer left.")
+		return
+	if DisplayServer.get_name() != "headless":
+		var window_size := root.size
+		_key(KEY_DOWN)
+		_key(KEY_ENTER)
+		await create_timer(0.15).timeout
+		var saved := ConfigFile.new()
+		if root.mode != Window.MODE_FULLSCREEN or stage.settings_display.text != "全屏模式" \
+				or saved.load(config_path) != OK or saved.get_value("display", "fullscreen", false) != true:
+			_fail("Selecting fullscreen did not apply and save the new display mode.")
+			return
+		_click(stage.settings_display)
+		await create_timer(0.15).timeout
+		if root.mode != Window.MODE_WINDOWED or root.size != window_size or stage.settings_display.text != "窗口模式":
+			_fail("Returning to windowed mode did not restore the original window size.")
+			return
+	_key(KEY_ESCAPE)
+	await process_frame
+	if stage.showing_settings or not stage.title_backdrop.track_pointer or not _focus_is("设置"):
+		_fail("Esc did not return to the title's Settings button.")
+		return
+	_key(KEY_ENTER)
+	await process_frame
+	_key(KEY_UP)
+	_key(KEY_SPACE)
+	await process_frame
+	if stage.showing_settings or not _focus_is("设置"):
+		_fail("The Back button did not return to Settings on the title.")
 		return
 	_key(KEY_TAB)
 	_key(KEY_TAB)
@@ -79,10 +103,21 @@ func _check_scene() -> void:
 	if stage.model.equipped != 0 or stage.model.notes != 0:
 		_fail("A paused click passed through to the battle HUD.")
 		return
+	_click(_button(stage.cover_copy, "设置"))
+	await process_frame
+	if not stage.showing_settings or not stage.paused or not _focus_is("声音开"):
+		_fail("Settings should be available from Pause without resuming play.")
+		return
+	_key(KEY_3)
+	_key(KEY_ESCAPE)
+	await process_frame
+	if stage.showing_settings or not stage.paused or not _focus_is("设置") or stage.model.equipped != 0:
+		_fail("Closing Settings should return to Pause without applying combat input.")
+		return
 	await create_timer(0.10).timeout
 	stage._pause()
 	await create_timer(0.10).timeout
-	stage._toggle_sound()
+	_click(stage.sound_button)
 	if not stage.muted or stage.drum.playing:
 		_fail("Muted mode retained audible playback.")
 		return
@@ -111,9 +146,35 @@ func _check_scene() -> void:
 	options.clear()
 	stage.queue_free()
 	await process_frame
+	if not await _check_saved_preferences(config_path):
+		return
 	await create_timer(0.12).timeout
-	print("PASS scene flow: title parallax, pointer hover, keyboard focus and sound, equipment without firing, pause click isolation, choices and restart")
+	print("PASS scene flow: hover, keyboard focus, settings and restart persistence, pause isolation, battle and upgrades")
 	quit()
+
+func _check_saved_preferences(config_path: String) -> bool:
+	var saved := ConfigFile.new()
+	if saved.load(config_path) != OK or not saved.get_value("audio", "muted", false):
+		_fail("The battle sound shortcut should save the same mute setting.")
+		return false
+	var native := DisplayServer.get_name() != "headless"
+	if native:
+		saved.set_value("display", "fullscreen", true)
+		if saved.save(config_path) != OK:
+			_fail("Could not write the test display preference.")
+			return false
+	var stage = SCENE.instantiate()
+	stage.settings_path = config_path
+	root.add_child(stage)
+	await create_timer(0.15).timeout
+	var restored: bool = stage.muted and stage.sound_button.text == "声音关" \
+		and (not native or stage.fullscreen and root.mode == Window.MODE_FULLSCREEN)
+	stage.queue_free()
+	await process_frame
+	DirAccess.remove_absolute(config_path)
+	if not restored:
+		_fail("Sound and display mode should be restored on startup.")
+	return restored
 
 func _check_title_motion(backdrop: Control) -> bool:
 	var area := Rect2(Vector2.ZERO, backdrop.size)
@@ -147,20 +208,16 @@ func _check_title_motion(backdrop: Control) -> bool:
 
 func _check_menu_hover(stage) -> bool:
 	var story := root.gui_get_focus_owner() as Button
-	var sound: Button = stage.menu_sound
-	for button: Button in [story, sound]:
+	var settings := _button(stage.cover_copy, "设置")
+	for button: Button in [story, settings]:
 		var normal := button.get_theme_stylebox("normal") as StyleBoxTexture
-		var hover := button.get_theme_stylebox("hover") as StyleBoxTexture
-		var pressed := button.get_theme_stylebox("pressed") as StyleBoxTexture
-		var hover_pressed := button.get_theme_stylebox("hover_pressed") as StyleBoxTexture
 		var focus := button.get_theme_stylebox("focus") as StyleBoxFlat
-		if normal.texture != stage._jade_paper or pressed.texture != stage._jade_paper \
-				or hover.texture != stage._seal_paper or hover_pressed.texture != stage._seal_paper or focus.draw_center:
-			_fail("Only the pointer hover states should use vermilion paper.")
+		if normal.texture != stage._jade_paper or focus.draw_center:
+			_fail("The normal fill should stay jade beneath an outline-only focus style.")
 			return false
 	var off_buttons := Vector2(10, 10)
 	var story_center := _button_center(story)
-	var sound_center := _button_center(sound)
+	var settings_center := _button_center(settings)
 	_move_pointer(off_buttons)
 	if story.get_draw_mode() != BaseButton.DRAW_NORMAL:
 		_fail("Initial focus should use the normal fill.")
@@ -169,27 +226,49 @@ func _check_menu_hover(stage) -> bool:
 	if story.get_draw_mode() != BaseButton.DRAW_HOVER:
 		_fail("The focused story entry should highlight when the pointer moves over it.")
 		return false
-	_move_pointer(sound_center)
-	if story.get_draw_mode() != BaseButton.DRAW_NORMAL or sound.get_draw_mode() != BaseButton.DRAW_HOVER:
-		_fail("Hover should follow the pointer to the next button.")
+	_move_pointer(settings_center)
+	var settings_hover := settings.get_theme_stylebox("hover") as StyleBoxTexture
+	if story.has_focus() or story.get_draw_mode() != BaseButton.DRAW_NORMAL \
+			or not settings.has_focus() or settings.get_draw_mode() != BaseButton.DRAW_HOVER or settings_hover.texture != stage._seal_paper:
+		_fail("Copper focus and red hover should follow the pointer to the same button.")
 		return false
-	_pointer_button(sound_center, true)
-	var press_style := "hover_pressed" if sound.get_draw_mode() == BaseButton.DRAW_HOVER_PRESSED else "pressed"
-	var mouse_press := sound.get_theme_stylebox(press_style) as StyleBoxTexture
-	if not sound.is_pressed() or mouse_press.texture != stage._seal_paper:
+	_key(KEY_TAB)
+	var previous_hover := settings.get_theme_stylebox("hover") as StyleBoxTexture
+	if not story.has_focus() or not settings.is_hovered() or previous_hover.texture != stage._jade_paper:
+		_fail("Tab should take focus and remove red from the old button under the pointer.")
+		return false
+	_key(KEY_DOWN)
+	if not _focus_is("守台试炼"):
+		_fail("Arrow key navigation should work with the pointer parked on another button.")
+		return false
+	_move_pointer(settings_center + Vector2(1, 0))
+	if not settings.has_focus():
+		_fail("Moving inside the same button should restore its focus.")
+		return false
+	_pointer_button(settings_center, true)
+	var press_style := "hover_pressed" if settings.get_draw_mode() == BaseButton.DRAW_HOVER_PRESSED else "pressed"
+	var mouse_press := settings.get_theme_stylebox(press_style) as StyleBoxTexture
+	if not settings.is_pressed() or mouse_press.texture != stage._seal_paper:
 		_fail("Pressing inside the button should use the hover press state.")
 		return false
 	_move_pointer(off_buttons, MOUSE_BUTTON_MASK_LEFT)
-	var outside_press := sound.get_theme_stylebox("pressed") as StyleBoxTexture
-	if sound.get_draw_mode() in [BaseButton.DRAW_HOVER, BaseButton.DRAW_HOVER_PRESSED] or outside_press.texture != stage._jade_paper:
-		_fail("Dragging outside should remove the hover state while held.")
+	var outside_press := settings.get_theme_stylebox("pressed") as StyleBoxTexture
+	if not settings.has_focus() or settings.get_draw_mode() in [BaseButton.DRAW_HOVER, BaseButton.DRAW_HOVER_PRESSED] \
+			or outside_press.texture != stage._jade_paper:
+		_fail("Dragging outside should remove the red while keeping the last selected button.")
 		return false
 	_pointer_button(off_buttons, false)
-	if stage.muted:
+	if stage.showing_settings:
 		_fail("Releasing outside the button should cancel the click.")
 		return false
 	story.grab_focus()
 	return true
+
+func _button(parent: Control, caption: String) -> Button:
+	for child in parent.get_children():
+		if child is Button and child.text == caption:
+			return child
+	return null
 
 func _button_center(button: Button) -> Vector2:
 	return button.get_global_transform_with_canvas() * (button.size * 0.5)

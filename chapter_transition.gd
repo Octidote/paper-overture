@@ -2,7 +2,6 @@ extends Node2D
 
 const CHEST = preload("res://assets/chest-stage.jpg")
 const LIFT = preload("res://assets/escort-lift.png")
-const ForestArt = preload("res://forest_art.gd")
 const SIZE := Vector2(1250, 780)
 const FOLD_END := 0.42
 const CLOSE_END := 1.48
@@ -11,6 +10,9 @@ const PUSH_START := 1.72
 const MATCH_START := 2.00
 const REVEAL_START := 2.08
 const MATCH_END := 2.24
+const STAND_START := 2.32
+const STAND_END := 2.70
+const PICKUP_END := 3.10
 const TITLE_START := 2.98
 const LEAP_START := 3.15
 const HANDOFF_START := 3.45
@@ -23,6 +25,11 @@ const CLASP_REFLECTION := FRONT + Vector2(0, 26.5)
 
 const MATCH_ZOOM := 2.45
 const CHEST_SOURCE := Vector2(1672, 941)
+const CASE_HALF_WIDTH := 97.0
+const CASE_HEIGHT := 78.0
+const CASE_DEPTH := 38.0
+const CASE_GRIP := Vector3(0, 106, 14)
+const CASE_CLASP := Vector3(0, 56, 0)
 
 
 var stage_at := Vector2.ZERO
@@ -169,14 +176,9 @@ func _draw_clasp(at: Vector2, closed: float) -> void:
 
 func _draw_lift() -> void:
 	var light := smoothstep(MATCH_START, 2.43, elapsed)
-	var lift := smoothstep(2.32, 3.07, elapsed)
-	var step := smoothstep(3.17, END, elapsed)
-	var inset := Vector2(47, 32)
-	var plate := Rect2(-inset + Vector2(-21 * step, 20 * (1.0 - lift)), SIZE + inset * 2)
-	var hand := plate.position + plate.size * Vector2(0.545, 0.604)
-	var handle := hand + Vector2(-17.0 * (1.0 - lift), lerpf(133.0, 4.0, lift))
-	var swing := -0.11 * (1.0 - lift) + 0.025 * sin(step * TAU)
-	var clasp := handle + (ForestArt.CASE_CLASP * 1.02).rotated(swing)
+	var pose := _lift_pose()
+	var plate: Rect2 = pose.plate
+	var clasp: Vector2 = pose.base + _case_point(CASE_CLASP, pose.lean).rotated(pose.swing)
 	# Keep the two clasps aligned at the cut, then pull back to the traveler.
 	var pull := smoothstep(REVEAL_START, 2.60, elapsed)
 	var zoom := lerpf(2.55, 1.0, pull)
@@ -185,11 +187,69 @@ func _draw_lift() -> void:
 	if elapsed >= REVEAL_START:
 		draw_rect(Rect2(Vector2.ZERO, SIZE), DARK)
 	draw_texture_rect(LIFT, Rect2(view * plate.position, plate.size * zoom), false, Color(1, 1, 1, light))
-	ForestArt.draw_case(self, view * handle, 1.02 * zoom, swing, light)
+	var shadow_alpha: float = light * (1.0 - pose.lift)
+	if shadow_alpha > 0.0:
+		draw_set_transform_matrix(view * Transform2D(0.0, Vector2(1, 0.14), 0.0, pose.ground + Vector2(5, 2)))
+		draw_circle(Vector2.ZERO, 106.0, Color(0.045, 0.036, 0.038, 0.27 * shadow_alpha), true, -1.0, true)
+		draw_set_transform_matrix(view * Transform2D(0.0, Vector2(1, 0.055), 0.0, pose.ground))
+		draw_circle(Vector2.ZERO, 99.0, Color(0.033, 0.031, 0.031, 0.55 * shadow_alpha), true, -1.0, true)
+	draw_set_transform_matrix(view * Transform2D(pose.swing, pose.base))
+	_draw_case(pose.lean, light)
+	draw_set_transform(Vector2.ZERO)
 	if elapsed < MATCH_END:
 		_draw_match_light(focus)
 	if elapsed >= LEAP_START:
-		_draw_paper_leap(view * handle)
+		_draw_paper_leap(view * (pose.base + _case_point(CASE_GRIP, pose.lean).rotated(pose.swing)))
+
+func _lift_pose() -> Dictionary:
+	var lean := deg_to_rad(55.0) * (1.0 - smoothstep(STAND_START, STAND_END, elapsed))
+	var lift := smoothstep(STAND_END, PICKUP_END, elapsed)
+	var step := smoothstep(3.17, END, elapsed)
+	var swing := 0.043 * sin(smoothstep(3.04, 3.55, elapsed) * TAU)
+	var inset := Vector2(47, 55)
+	var plate := Rect2(-inset, SIZE + inset * 2)
+	var fist_on_plate := plate.size * Vector2(0.545, 0.604)
+	var ground := plate.position + fist_on_plate + Vector2(0, 38) - _case_point(CASE_GRIP, 0.0)
+	plate.position += Vector2(-21.0 * step, 38.0 * (1.0 - lift))
+	var hand := plate.position + fist_on_plate
+	# Start on the bottom edge, then change the pivot to the grip when it reaches the hand.
+	var base := ground if elapsed < STAND_END else hand - _case_point(CASE_GRIP, lean).rotated(swing)
+	return {"plate": plate, "hand": hand, "ground": ground, "base": base, "lean": lean, "lift": lift, "swing": swing}
+
+func _case_point(point: Vector3, lean: float) -> Vector2:
+	var depth_and_height := Vector2(point.z, point.y).rotated(lean)
+	return Vector2(point.x + depth_and_height.x * 0.43, -depth_and_height.y - depth_and_height.x * 0.32)
+
+func _case_points(points: Array[Vector3], lean: float) -> PackedVector2Array:
+	var projected := PackedVector2Array()
+	for point in points:
+		projected.append(_case_point(point, lean))
+	return projected
+
+func _draw_case(lean: float, opacity: float) -> void:
+	var left := Vector3(-CASE_HALF_WIDTH, CASE_HEIGHT, 0)
+	var right := Vector3(CASE_HALF_WIDTH, CASE_HEIGHT, 0)
+	var foot_left := Vector3(left.x, 0, 0)
+	var foot_right := Vector3(right.x, 0, 0)
+	var depth := Vector3(0, 0, CASE_DEPTH)
+	var top := _case_points([left + depth, right + depth, right, left], lean)
+	var side := _case_points([right, right + depth, foot_right + depth, foot_right], lean)
+	var front := _case_points([left, right, foot_right, foot_left], lean)
+	_textured_quad(side, CHEST, Rect2(309, 246, 320, 154), CHEST_SOURCE, Color(Color("#8a6458"), opacity))
+	_textured_quad(top, CHEST, Rect2(267, 239, 1140, 145), CHEST_SOURCE, Color(Color("#c6a78a"), opacity))
+	_textured_quad(front, CHEST, Rect2(82, 648, 1510, 120), CHEST_SOURCE, Color(Color("#dec3a0"), opacity))
+	for edge in [top, side, front]:
+		var outline: PackedVector2Array = edge.duplicate()
+		outline.append(outline[0])
+		draw_polyline(outline, Color(Color("#302422"), opacity), 2.8, true)
+	draw_line(front[0].lerp(front[3], 0.22), front[1].lerp(front[2], 0.22), Color(BRASS, opacity), 2.1, true)
+	var handle := _case_points([Vector3(-27, 78, 14), Vector3(-24, 99, 14), Vector3(-14, 106, 14),
+		Vector3(14, 106, 14), Vector3(24, 99, 14), Vector3(27, 78, 14)], lean)
+	draw_polyline(handle, Color(Color("#241914"), opacity), 7.5, true)
+	draw_polyline(handle, Color(BRASS, opacity), 2.7, true)
+	var lock := _case_points([Vector3(-8, 67, 0), Vector3(8, 67, 0), Vector3(8, 48, 0), Vector3(-8, 48, 0)], lean)
+	draw_colored_polygon(lock, Color(BRASS, opacity))
+	draw_circle(_case_point(CASE_CLASP, lean), 2.6, Color(Color("#3c291e"), opacity), true, -1.0, true)
 
 func _draw_match_light(at: Vector2) -> void:
 	var shine := smoothstep(LOCK_END, 1.83, elapsed) * (1.0 - smoothstep(REVEAL_START, MATCH_END, elapsed))

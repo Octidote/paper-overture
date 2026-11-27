@@ -12,6 +12,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var scene = Stage.instantiate()
+	scene.settings_path = ""
 	root.add_child(scene)
 	scene.set_process(false)
 	scene._new_round()

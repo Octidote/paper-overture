@@ -16,6 +16,7 @@ func _run() -> void:
 	_mechanics()
 	_check_town_pressure()
 	stage = SCENE.instantiate() as Stage
+	stage.settings_path = ""
 	root.add_child(stage)
 	# The test drives focus loss at a fixed checkpoint.
 	root.focus_exited.disconnect(stage._lose_focus)

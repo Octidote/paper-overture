@@ -54,7 +54,10 @@ var escort_audio: AudioStreamPlayer
 var _seal_paper := _atlas_piece(OPERA_UI, VERMILION_ART)
 var _jade_paper := _atlas_piece(OPERA_UI, JADE_ART)
 var _playbill_paper := _atlas_piece(OPERA_UI, PLAYBILL_ART)
-var menu_sound: Button
+var settings_sound: Button
+var settings_display: Button
+var settings_path := "user://settings.cfg"
+var _windowed_size := Vector2i(SIZE)
 var wave_heading: Label
 var wave_counter: Label
 var lamp_label: Label
@@ -77,7 +80,8 @@ var lamp_audio: AudioStreamPlayer
 var impact_audio := ImpactAudio.new()
 var muted := false
 var paused := false
-var showing_guide := false
+var showing_settings := false
+var fullscreen := false
 var confirming_exit := false
 var story_intro := false
 var mode := Mode.TRIAL
@@ -92,6 +96,7 @@ var rail_phase := 0.0
 var meter_time := 0.0
 
 func _ready() -> void:
+	_load_settings()
 	font_main = load("res://assets/text.woff2") if ResourceLoader.exists("res://assets/text.woff2") else ThemeDB.fallback_font
 	font_title = load("res://assets/title.woff2") if ResourceLoader.exists("res://assets/title.woff2") else font_main
 	arena.position = STAGE_AT
@@ -207,7 +212,7 @@ func _glyph(parent: Control, index: int, at: Vector2, tint: Color) -> void:
 	parent.add_child(node)
 
 func _build_hud() -> void:
-	sound_button = _button(hud, "声音开", Rect2(976, 3, 98, 34), _toggle_sound)
+	sound_button = _button(hud, _sound_text(), Rect2(976, 3, 98, 34), _toggle_sound)
 	_button(hud, "暂停", Rect2(1082, 3, 83, 34), _pause)
 	wave_heading = _label(hud, "", Rect2(115, 46, 235, 36), 21, PAPER, false, true)
 	wave_counter = _label(hud, "", Rect2(350, 47, 40, 33), 14, DIM, true)
@@ -283,7 +288,7 @@ func _build_audio() -> void:
 	add_child(impact_audio)
 
 func _drum_resume() -> void:
-	if muted or paused or showing_guide:
+	if muted or paused or showing_settings:
 		return
 	var delay := clampf(AudioServer.get_time_to_next_mix() + AudioServer.get_output_latency(), 0.0, 0.16)
 	drum.play(fposmod(model.phase + accumulator + delay, 15.0))
@@ -297,17 +302,57 @@ func _stop_audio() -> void:
 
 func _toggle_sound() -> void:
 	muted = not muted
-	var text := "声音关" if muted else "声音开"
-	sound_button.text = text
-	if is_instance_valid(menu_sound):
-		menu_sound.text = text
+	sound_button.text = _sound_text()
+	if is_instance_valid(settings_sound):
+		settings_sound.text = _sound_text()
 	if muted:
 		_stop_audio()
 	elif _live():
 		_drum_resume()
+	_save_settings()
+
+func _sound_text() -> String:
+	return "声音关" if muted else "声音开"
+
+func _display_text() -> String:
+	return "全屏模式" if fullscreen else "窗口模式"
+
+func _toggle_fullscreen() -> void:
+	_set_fullscreen(not fullscreen)
+	settings_display.text = _display_text()
+	_save_settings()
+
+func _set_fullscreen(enabled: bool) -> void:
+	var window := get_window()
+	if enabled:
+		_windowed_size = window.size
+		window.mode = Window.MODE_FULLSCREEN
+	else:
+		window.mode = Window.MODE_WINDOWED
+		window.size = _windowed_size
+	fullscreen = enabled
+
+func _load_settings() -> void:
+	var config := ConfigFile.new()
+	if settings_path.is_empty() or config.load(settings_path) != OK:
+		return
+	var saved_mute: Variant = config.get_value("audio", "muted", false)
+	var saved_fullscreen: Variant = config.get_value("display", "fullscreen", false)
+	muted = saved_mute is bool and saved_mute
+	if saved_fullscreen is bool and saved_fullscreen:
+		_set_fullscreen(true)
+
+func _save_settings() -> void:
+	if settings_path.is_empty():
+		return
+	var config := ConfigFile.new()
+	config.set_value("audio", "muted", muted)
+	config.set_value("display", "fullscreen", fullscreen)
+	if config.save(settings_path) != OK:
+		push_warning("Could not save the local game settings.")
 
 func _live() -> bool:
-	return chapter_view == ChapterView.NONE and not paused and not showing_guide and model.state in [Model.State.PREPARE, Model.State.FIGHT]
+	return chapter_view == ChapterView.NONE and not paused and not showing_settings and model.state in [Model.State.PREPARE, Model.State.FIGHT]
 
 func _reset_clock() -> void:
 	accumulator = 0.0
@@ -338,7 +383,7 @@ func _reset_run(keep_transition := false) -> void:
 	feedback = ""
 	last_lamp_audio = -1.0
 	paused = false
-	showing_guide = false
+	showing_settings = false
 	confirming_exit = false
 	story_intro = false
 	tutorial = null
@@ -519,39 +564,33 @@ func _pause() -> void:
 	_redraw_cover()
 	_update_hud()
 
-func _toggle_guide() -> void:
-	showing_guide = not showing_guide
-	if showing_guide:
-		_stop_audio()
-	else:
-		_reset_clock()
-		if _live():
-			_drum_resume()
-	_redraw_cover(not showing_guide and model.state == Model.State.READY)
+func _toggle_settings() -> void:
+	showing_settings = not showing_settings
+	_redraw_cover(not showing_settings)
 
-func _redraw_cover(focus_guide := false) -> void:
-	menu_sound = null
+func _redraw_cover(focus_settings := false) -> void:
+	settings_sound = null
+	settings_display = null
 	for child in cover_copy.get_children():
 		cover_copy.remove_child(child)
 		child.queue_free()
 	var main_menu := model.state == Model.State.READY and not story_intro
 	title_backdrop.visible = main_menu
-	title_backdrop.track_pointer = main_menu and not showing_guide
+	title_backdrop.track_pointer = main_menu and not showing_settings
 	cover_copy.position = Vector2.ZERO if main_menu else (SIZE - STAGE_SIZE) * 0.5
 	cover_copy.size = SIZE if main_menu else STAGE_SIZE
 	cover_shade.color = Color("#101a16") if main_menu else Color("#09110ed2")
+	if showing_settings:
+		cover.show()
+		_settings_cover()
+		return
 	if main_menu:
 		cover.show()
-		if not showing_guide:
-			_title_cover(focus_guide)
-			return
+		_title_cover(focus_settings)
+		return
 	if story_intro:
 		cover.show()
 		_story_intro_cover()
-		return
-	if showing_guide:
-		cover.show()
-		_guide_cover()
 		return
 	match starting_view:
 		Model.State.CHOOSE:
@@ -563,7 +602,7 @@ func _redraw_cover(focus_guide := false) -> void:
 		_:
 			cover.visible = paused
 			if paused:
-				_pause_cover()
+				_pause_cover(focus_settings)
 
 func _story_intro_cover() -> void:
 	_paper_sheet(cover_copy, Rect2(152, 100, 656, 355))
@@ -589,7 +628,7 @@ func _build_chapter_caption() -> void:
 	heading.add_theme_constant_override("shadow_offset_y", 4)
 	_label(chapter_caption, "护送旅人到镇门", Rect2(110, 319, 300, 30), 20, GOLD)
 
-func _pause_cover() -> void:
+func _pause_cover(focus_settings: bool) -> void:
 	_label(cover_copy, "结束本局？" if confirming_exit else "已暂停", Rect2(268, 130, 424, 83), 48, PAPER, true, true)
 	if confirming_exit:
 		var cancel := _menu_button(cover_copy, "取消", Rect2(278, 268, 186, 50), _set_exit_confirmation.bind(false))
@@ -597,27 +636,36 @@ func _pause_cover() -> void:
 		_focus_menu_button.call_deferred(cancel)
 		return
 	var resume := _menu_button(cover_copy, "继续", Rect2(384, 235, 192, 50), _pause)
-	_menu_button(cover_copy, "返回主菜单", Rect2(384, 297, 192, 48), _set_exit_confirmation.bind(true))
-	var guide := _button(cover_copy, "玩法说明", Rect2(350, 363, 125, 38), _toggle_guide)
-	guide.focus_mode = Control.FOCUS_ALL
-	menu_sound = _button(cover_copy, "声音关" if muted else "声音开", Rect2(490, 363, 125, 38), _toggle_sound)
-	menu_sound.focus_mode = Control.FOCUS_ALL
-	_focus_menu_button.call_deferred(resume)
+	var settings := _menu_button(cover_copy, "设置", Rect2(384, 297, 192, 50), _toggle_settings)
+	var leave := _menu_button(cover_copy, "返回主菜单", Rect2(384, 359, 192, 50), _set_exit_confirmation.bind(true))
+	_link_menu_focus([resume, settings, leave])
+	_focus_menu_button.call_deferred(settings if focus_settings else resume)
 
 func _menu_button(parent: Control, value: String, area: Rect2, callback: Callable) -> Button:
 	var node := _button(parent, value, area, callback)
 	node.focus_mode = Control.FOCUS_ALL
 	node.add_theme_font_size_override("font_size", 22)
 	var press_tone := Color(0.83, 0.80, 0.77)
+	var jade := _paper_skin(_jade_paper, Color.WHITE)
+	var seal_hover := _paper_skin(_seal_paper, Color(1.18, 1.14, 1.10))
 	var jade_press := _paper_skin(_jade_paper, press_tone, true)
 	var seal_press := _paper_skin(_seal_paper, press_tone, true)
-	node.add_theme_stylebox_override("normal", _paper_skin(_jade_paper, Color.WHITE))
-	node.add_theme_stylebox_override("hover", _paper_skin(_seal_paper, Color(1.18, 1.14, 1.10)))
-	node.add_theme_stylebox_override("pressed", jade_press)
-	node.add_theme_stylebox_override("hover_pressed", seal_press)
-	# Momentary clicks also use the pressed style while the pointer is over the button.
-	node.mouse_entered.connect(node.add_theme_stylebox_override.bind("pressed", seal_press))
-	node.mouse_exited.connect(node.add_theme_stylebox_override.bind("pressed", jade_press))
+	node.add_theme_stylebox_override("normal", jade)
+	var update_highlight := func() -> void:
+		var selected := node.has_focus()
+		node.add_theme_stylebox_override("hover", seal_hover if selected else jade)
+		node.add_theme_stylebox_override("hover_pressed", seal_press if selected else jade_press)
+		# Godot also uses this style for a momentary mouse press.
+		node.add_theme_stylebox_override("pressed", seal_press if selected and node.is_hovered() else jade_press)
+	node.focus_entered.connect(update_highlight)
+	node.focus_exited.connect(update_highlight)
+	node.mouse_entered.connect(update_highlight)
+	node.mouse_exited.connect(update_highlight)
+	node.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseMotion and event.button_mask == 0 \
+				and node.is_hovered() and not node.disabled and not node.has_focus():
+			node.grab_focus())
+	update_highlight.call()
 	var focus := StyleBoxFlat.new()
 	focus.set_corner_radius_all(6)
 	focus.draw_center = false
@@ -628,7 +676,7 @@ func _menu_button(parent: Control, value: String, area: Rect2, callback: Callabl
 		node.add_theme_color_override(state, PAPER)
 	return node
 
-func _title_cover(focus_guide: bool) -> void:
+func _title_cover(focus_settings: bool) -> void:
 	_label(cover_copy, "锦衣 Studio「文脉新生」", Rect2(81, 94, 407, 43), 16, Color("#e6c5a3"))
 	var title := TextureRect.new()
 	title.name = "TitleWordmark"
@@ -642,9 +690,11 @@ func _title_cover(focus_guide: bool) -> void:
 	_label(cover_copy, "踩准鼓点，把纸怪推出戏台。\n用琵琶、唢呐和编钟守住三盏灯。", Rect2(81, 362, 495, 78), 21, Color("#dfd2b9"))
 	var start := _menu_button(cover_copy, "剧情模式", Rect2(81, 460, 246, 48), _open_story)
 	var trial := _menu_button(cover_copy, "守台试炼", Rect2(81, 515, 246, 48), _new_round)
-	var guide := _menu_button(cover_copy, "玩法说明", Rect2(81, 570, 246, 48), _toggle_guide)
-	menu_sound = _menu_button(cover_copy, "声音关" if muted else "声音开", Rect2(81, 625, 246, 48), _toggle_sound)
-	var actions: Array[Button] = [start, trial, guide, menu_sound]
+	var settings := _menu_button(cover_copy, "设置", Rect2(81, 570, 246, 48), _toggle_settings)
+	_link_menu_focus([start, trial, settings])
+	_focus_menu_button.call_deferred(settings if focus_settings else start)
+
+func _link_menu_focus(actions: Array[Button]) -> void:
 	for index in range(actions.size()):
 		var previous := actions[posmod(index - 1, actions.size())].get_path()
 		var next := actions[(index + 1) % actions.size()].get_path()
@@ -652,8 +702,6 @@ func _title_cover(focus_guide: bool) -> void:
 		actions[index].focus_next = next
 		actions[index].focus_neighbor_top = previous
 		actions[index].focus_neighbor_bottom = next
-	var first_focus := guide if focus_guide else start
-	_focus_menu_button.call_deferred(first_focus)
 
 func _focus_menu_button(button: Variant) -> void:
 	if is_instance_valid(button) and button is Button and button.is_visible_in_tree():
@@ -725,22 +773,21 @@ func _upgrade_cover() -> void:
 		detail.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
 		detail.text = explain
 
-func _guide_cover() -> void:
+func _settings_cover() -> void:
 	var body := Control.new()
 	body.position = (cover_copy.size - STAGE_SIZE) * 0.5
 	body.size = STAGE_SIZE
 	body.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cover_copy.add_child(body)
-	_paper_sheet(body, Rect2(100, 37, 760, 484))
-	_fold_corner(body, Vector2(856, 41), 24.0, FOLD)
-	_label(body, "玩法说明", Rect2(100, 54, 760, 68), 37, INK, true, true)
-	_rect(body, Rect2(147, 121, 666, 1.0), Color("#97513971"))
-	var text := "用 WASD 或方向键移动，鼠标左键出招。\n按 1–3 或点击木牌切换乐器，按 Esc 暂停。\n铜珠亮起时出招更强，连续三次踩准触发合奏。\n把纸怪往台沿推，守住台心灯火。\n清场后若还有下一波，按 1–3 或点击折页选强化。"
-	if model.escort != null:
-		text = "用 WASD 或方向键移动，左键出招，按 1–3 切乐器。\n用音浪打断纸鸦俯冲，或踩拍敲钟给旅人护圈。\n纸獾开始蓄势时，用唢呐或踩拍出招打断。\n打断藤索上的绳结，旅人会继续赶路。\n护送旅人进镇，过桥后可从石灯旁重试。"
-	_label(body, text, Rect2(121, 140, 718, 210), 21, INK, true)
-	var back := _menu_button(body, "返回", Rect2(402, 398, 156, 48), _toggle_guide)
-	_focus_menu_button.call_deferred(back)
+	_paper_sheet(body, Rect2(240, 101, 480, 360))
+	_fold_corner(body, Vector2(716, 105), 24.0, FOLD)
+	_label(body, "设置", Rect2(240, 128, 480, 62), 39, INK, true, true)
+	_rect(body, Rect2(294, 194, 372, 1.0), Color("#97513971"))
+	settings_sound = _menu_button(body, _sound_text(), Rect2(377, 218, 206, 48), _toggle_sound)
+	settings_display = _menu_button(body, _display_text(), Rect2(377, 278, 206, 48), _toggle_fullscreen)
+	var back := _menu_button(body, "返回", Rect2(377, 368, 206, 48), _toggle_settings)
+	_link_menu_focus([settings_sound, settings_display, back])
+	_focus_menu_button.call_deferred(settings_sound)
 
 func _update_hud() -> void:
 	var wave_info := model.wave_data()
@@ -832,7 +879,7 @@ func _process(delta: float) -> void:
 	var ending_wave := starting_view != model.state and model.state in [Model.State.CHOOSE, Model.State.WON, Model.State.LOST]
 	if ending_wave and drum.playing:
 		drum.stop()
-	if was_live or (ending_wave and not showing_guide):
+	if was_live or (ending_wave and not showing_settings):
 		var landing := arena.update_effects(delta)
 		if not muted:
 			var events: Array[Dictionary] = []
@@ -917,8 +964,8 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		var key: int = event.physical_keycode
 		if key == KEY_ESCAPE:
-			if showing_guide:
-				_toggle_guide()
+			if showing_settings:
+				_toggle_settings()
 			elif confirming_exit:
 				_set_exit_confirmation(false)
 			elif story_intro:
@@ -926,13 +973,13 @@ func _input(event: InputEvent) -> void:
 			else:
 				_pause()
 			get_viewport().set_input_as_handled()
-		elif not showing_guide and key in [KEY_1, KEY_2, KEY_3]:
+		elif not showing_settings and key in [KEY_1, KEY_2, KEY_3]:
 			var index := key - KEY_1
 			if model.state == Model.State.CHOOSE and starting_view == model.state:
 				_select_upgrade(index)
 			else:
 				_equip(index)
-		elif not showing_guide and key == KEY_SPACE and _live():
+		elif key == KEY_SPACE and _live():
 			_attack(model.aim)
 
 func _unhandled_input(event: InputEvent) -> void:

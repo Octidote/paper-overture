@@ -22,6 +22,7 @@ func _run() -> void:
 			_check(map.to_world(map.to_screen(point)).distance_to(point) < 0.002, "Projection round trip at %s" % point)
 
 	var scene := Stage.new()
+	scene.settings_path = ""
 	root.add_child(scene)
 	scene.set_process(false)
 	scene._toggle_sound()

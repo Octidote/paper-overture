@@ -18,7 +18,9 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
+	_check_lift_motion()
 	stage = SCENE.instantiate() as Stage
+	stage.settings_path = ""
 	root.add_child(stage)
 	stage.set_process(false)
 	stage._toggle_sound()
@@ -215,7 +217,8 @@ func _play_transition() -> void:
 	else:
 		for checkpoint in [[0.2, "folding"], [0.95, "lid-edge"], [1.19, "lid-lowering"],
 				[1.51, "lid-closed"], [1.88, "match-push"], [2.06, "handoff-box-clasp"],
-				[2.14, "handoff-small-clasp"], [2.44, "forest-reveal"], [3.13, "traveler-lifts"],
+				[2.14, "handoff-small-clasp"], [2.32, "case-grounded"], [2.48, "case-rising"],
+				[2.70, "case-gripped"], [2.88, "case-lifting"], [3.13, "traveler-lifts"],
 				[3.44, "handoff-jump"], [3.62, "handoff-mid"], [3.78, "handoff-land"], [Transition.END, "chapter-finished"]]:
 			stage._process(float(checkpoint[0]) - stage.chapter_transition.elapsed)
 			if checkpoint[1] == "traveler-lifts":
@@ -232,6 +235,26 @@ func _play_transition() -> void:
 	_check(preview == null or stage.model == preview, "The forest model stays in place when the blend ends")
 	_check([game.position, game.phase, game.notes, game.equipped, game.lamps] == before, "The cutscene leaves the completed battle frozen")
 	await _checkpoint("escort-start")
+
+func _check_lift_motion() -> void:
+	var cut := Transition.new()
+	cut.seek(Transition.STAND_START)
+	var grounded := cut._lift_pose()
+	cut.seek(2.51)
+	var rising := cut._lift_pose()
+	cut.seek(Transition.STAND_END)
+	var upright := cut._lift_pose()
+	_check(is_equal_approx(grounded.lean, deg_to_rad(55.0)) and rising.lean < grounded.lean and rising.lean > 0.0
+		and grounded.base == rising.base and rising.base.is_equal_approx(upright.base),
+		"The case rotates to upright around a planted bottom edge")
+	_check((upright.base + cut._case_point(Transition.CASE_GRIP, 0.0)).is_equal_approx(upright.hand),
+		"The grip meets the hand before the case leaves the ground")
+	cut.seek(Transition.PICKUP_END)
+	var carried := cut._lift_pose()
+	_check(carried.base.y < upright.base.y and carried.ground == grounded.ground and carried.lift == 1.0
+		and (carried.base + cut._case_point(Transition.CASE_GRIP, carried.lean).rotated(carried.swing)).is_equal_approx(carried.hand),
+		"The case lifts away from its ground shadow and swings around the grip")
+	cut.free()
 
 func _check_handoff(preview: Model) -> void:
 	_check(stage.arena.visible and stage.chapter_transition.visible and not stage.arena.acting
