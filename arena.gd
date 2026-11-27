@@ -7,6 +7,7 @@ const Tutorial = preload("res://tutorial.gd")
 const Escort = preload("res://escort_run.gd")
 const ForestProjection = preload("res://forest_projection.gd")
 const ForestArt = preload("res://forest_art.gd")
+const TownStreet = preload("res://town_street.gd")
 const GOLD := Color("#f9cf89")
 const ATTACK_POSE_TIME := 0.21
 const REACTION_TIME := 0.12
@@ -27,6 +28,7 @@ var projection := StageProjection.new()
 var _paper_waves := PaperWaves.new(self, projection)
 var _forest_view: ForestProjection
 var _forest: ForestArt
+var _town_street: TownStreet
 var attack_pose: Model.Shot
 var ui_font: Font
 var effects: Array[Dictionary] = []
@@ -40,6 +42,10 @@ var scenery_fold := 0.0
 var lamp_light := 1.0
 
 func use_forest(enabled: bool) -> void:
+	if _town_street != null:
+		remove_child(_town_street)
+		_town_street.queue_free()
+		_town_street = null
 	if enabled:
 		texture_repeat = CanvasItem.TEXTURE_REPEAT_MIRROR
 		_forest_view = ForestProjection.new()
@@ -54,8 +60,14 @@ func use_forest(enabled: bool) -> void:
 	_paper_waves = PaperWaves.new(self, projection)
 
 func follow_traveler() -> void:
-	if _forest_view != null:
-		_forest_view.follow(model.escort.traveler)
+	if _forest_view == null:
+		return
+	_forest_view.follow(model.escort.traveler)
+	if _town_street == null and _forest_view.center.x >= Escort.GATE - 1000.0:
+		_town_street = TownStreet.new()
+		add_child(_town_street)
+	if _town_street != null:
+		_town_street.follow(_forest_view)
 
 func aim_point(at: Vector2) -> Vector2:
 	if _forest != null:
@@ -218,23 +230,35 @@ func _draw() -> void:
 
 func _draw_escort() -> void:
 	var escort := model.escort
-	_forest.paint(escort, model.time)
+	_forest.paint(model.time, _town_street)
 	for shot in model.shots:
 		_paper_waves.draw(shot)
-	var actors: Array[Dictionary] = [{"y": model.position.y, "kind": "player"},
-		{"y": escort.traveler.y, "kind": "traveler"}]
+	var actors: Array[Dictionary] = [{"foot": model.position, "kind": "player"},
+		{"foot": escort.traveler, "kind": "traveler"}]
 	for threat in escort.threats.values():
-		actors.append({"y": threat.unit.position.y, "kind": "threat", "threat": threat})
-	actors.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.y < b.y)
+		actors.append({"foot": threat.unit.position, "kind": "threat", "threat": threat})
+	actors.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.foot.y < b.foot.y)
+	var foreground: Array[Dictionary] = []
 	for actor in actors:
-		match actor.kind:
-			"player": _draw_player()
-			"traveler": _forest.traveler(escort, model.time, acting and model.state == Model.State.FIGHT and escort.blocked.is_empty())
-			"threat": _forest.enemy(actor.threat, model.time)
+		if _town_street != null and not TownStreet.behind_gate(actor.foot):
+			foreground.append(actor)
+		else:
+			_draw_escort_actor(actor, escort)
+	if _town_street != null and foreground.size() < actors.size():
+		draw_texture_rect(_town_street.gate_texture(), Rect2(Vector2.ZERO, Vector2(TownStreet.FRAME)), false)
+	for actor in foreground:
+		_draw_escort_actor(actor, escort)
 	for effect in effects:
 		_draw_effect(effect)
 	_forest.foreground()
+	_forest.warnings(escort, model.time)
 	_draw_play_prompt(projection.to_screen(escort.traveler) - Vector2(0, 145))
+
+func _draw_escort_actor(actor: Dictionary, escort: Escort) -> void:
+	match actor.kind:
+		"player": _draw_player()
+		"traveler": _forest.traveler(escort, model.time, acting and model.state == Model.State.FIGHT and escort.blocked.is_empty())
+		"threat": _forest.enemy(actor.threat, model.time)
 
 func _draw_play_prompt(center: Vector2) -> void:
 	if acting and model.state == Model.State.PREPARE and ui_font != null:

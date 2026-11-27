@@ -3,6 +3,8 @@ extends SceneTree
 const Model = preload("res://stage_model.gd")
 const Stage = preload("res://stage.gd")
 const Escort = preload("res://escort_run.gd")
+const Town = preload("res://town_street.gd")
+const Gate = preload("res://town_gate.gd")
 const SCENE = preload("res://stage.tscn")
 
 var stage: Stage
@@ -14,9 +16,12 @@ func _initialize() -> void:
 
 func _run() -> void:
 	_mechanics()
+	_check_added_encounters()
 	_check_town_pressure()
+	_check_gate_collision()
 	stage = SCENE.instantiate() as Stage
 	stage.settings_path = ""
+	stage.progress_path = ""
 	root.add_child(stage)
 	# The test drives focus loss at a fixed checkpoint.
 	root.focus_exited.disconnect(stage._lose_focus)
@@ -26,6 +31,7 @@ func _run() -> void:
 		stage._toggle_sound()
 	stage._start_escort(false)
 	_check(stage.model.state == Model.State.PREPARE and stage.model.escort.traveler.x == 0.0, "Escort starts with a count-in")
+	_check(stage.arena._town_street == null, "The town does not allocate a 3D render target at the forest entry")
 	await _frame("start")
 	if capture:
 		await _traveler_frames()
@@ -38,6 +44,7 @@ func _run() -> void:
 	_check(stage.model.escort.charms == 3 and stage.model.escort.traveler.x == 0.0, "Full restart restores charms at the forest entry")
 	await _play(false)
 	_check(_button("重玩第二关") != null, "Victory presents the escort replay")
+	_check(stage._chapter_cleared == [2], "Finishing the escort marks only chapter two cleared")
 	await _frame("victory")
 	_click_button("重玩第二关")
 	_check(stage.model.escort.traveler.x == 0.0, "Replay starts at the forest entry")
@@ -170,11 +177,39 @@ func _mechanics() -> void:
 	_model_ticks(ambush, 320)
 	_check(ambush.escort.charms == 2, "An uninterrupted crow dive costs a real charm")
 
+func _check_added_encounters() -> void:
+	_check(Escort.ENCOUNTERS.size() == 15, "Second chapter schedules fifteen threats")
+	for encounter in [[650.0, Escort.Kind.BADGER, -1.0], [2280.0, Escort.Kind.CROW, -1.0],
+			[2780.0, Escort.Kind.CROW, -1.0], [3275.0, Escort.Kind.CROW, -1.0],
+			[3500.0, Escort.Kind.BADGER, 1.0], [3755.0, Escort.Kind.BADGER, -1.0]]:
+		var game := Model.new()
+		game.start_escort(encounter[0] >= Escort.CHECKPOINT)
+		game.begin(false)
+		var escort := game.escort
+		var slot := Escort.ENCOUNTERS.find(encounter)
+		_check(slot >= 0, "The new encounter is present in the route")
+		if slot < 0:
+			continue
+		if encounter[0] == 2780.0:
+			_check(escort._next == slot, "Bridge retry starts before the new crow")
+		else:
+			escort._next = slot
+		var x: float = encounter[0]
+		escort.traveler = Vector2(x - 0.1, Escort.trail_y(x - 0.1))
+		_check(escort.threats.is_empty(), "New threats wait for their route trigger")
+		_model_ticks(game, 24)
+		_check(escort._next == slot + 1 and escort.threats.size() == 1, "The route trigger spawns one threat")
+		if escort.threats.size() == 1:
+			var threat: Escort.Threat = escort.threats.values()[0]
+			_check(threat.kind == encounter[1] and threat.flank == encounter[2] and not threat.chase_after_rush,
+				"The new threat approaches from the configured flank and uses its regular behavior")
+
 func _check_town_pressure() -> void:
 	var game := Model.new()
 	game.start_escort(true)
 	game.begin(false)
 	var escort := game.escort
+	escort._next = Escort.ENCOUNTERS.find([3060.0, Escort.Kind.APE, 1.0])
 	escort.traveler = Vector2(3060, Escort.trail_y(3060))
 	_model_ticks(game, 146)
 	var ape: Escort.Threat = escort.threats.get(escort.knot_owner)
@@ -219,6 +254,9 @@ func _play(defensive: bool, capture_prefix := "") -> void:
 	var bridge_frame := false
 	var crow_frame := false
 	var gate_frame := false
+	var crossing_frame := false
+	var approach_frame := false
+	var doorway_frame := false
 	for index in range(14000):
 		if game.state in [Model.State.WON, Model.State.LOST]:
 			break
@@ -227,7 +265,7 @@ func _play(defensive: bool, capture_prefix := "") -> void:
 		var destination: Vector2 = intent.destination
 		var instrument: int = intent.instrument
 		if stage._live():
-			game.position = escort.walkable(game.position.move_toward(destination, Model.PLAYER_SPEED * Model.STEP))
+			game.position = escort.walkable(game.position.move_toward(destination, Model.PLAYER_SPEED * Model.STEP), game.position)
 		var distance := game.position.distance_to(point)
 		if instrument >= 0 and game.state == Model.State.FIGHT:
 			stage._equip(instrument)
@@ -251,17 +289,65 @@ func _play(defensive: bool, capture_prefix := "") -> void:
 					break
 		if not gate_frame and escort.traveler.x >= Escort.GATE - 100.0:
 			gate_frame = true
+			_check_town_projection()
 			await _frame(capture_prefix + "gate")
+		if capture and not crossing_frame and escort.traveler.x >= 1900.0 and escort.traveler.x < Escort.BRIDGE_END:
+			crossing_frame = true
+			await _frame(capture_prefix + "crossing")
+		if capture and not approach_frame and escort.traveler.x >= Escort.GATE - 370.0:
+			approach_frame = true
+			await _frame(capture_prefix + "approach")
+		if capture and not doorway_frame and escort.traveler.x >= Escort.GATE - 14.0:
+			doorway_frame = true
+			await _frame(capture_prefix + "doorway")
 		_process_ticks(1)
 		if index % 300 == 0:
 			await process_frame
 	_check(cut and game.state == Model.State.WON and escort.traveler.x == Escort.GATE, "The escort reaches the town after dealing with knots")
+	_check(escort._next == Escort.ENCOUNTERS.size(), "All scheduled threats have appeared by the gate")
 	_check(not defensive or used_bells, "The close escort route uses the bells")
 	if not defensive:
 		_check(escort.threats.values().any(func(threat: Escort.Threat) -> bool: return threat.motion == Escort.Motion.CHASE),
 			"Reaching the town wins while the final badger is still chasing")
 	print("ESCORT ", "close guard" if defensive else "forward pipa", ": ",
 		snappedf(game.phase - Model.PREP, 0.1), " seconds, ", escort.charms, " charms, ", escort.interrupted, " interrupted, ", escort.threats.size(), " remaining")
+
+func _check_gate_collision() -> void:
+	var game := Model.new()
+	game.start_escort(false)
+	game.escort.traveler = Escort.gate_origin()
+	for side: float in [-1.0, 1.0]:
+		for offset: float in [Gate.PILLAR_X, Gate.WING_X]:
+			var front := _gate_world(Vector2(side * offset, 75))
+			var rear := _gate_world(Vector2(side * offset, -75))
+			var stop_front := game.escort.walkable(rear, front)
+			var stop_rear := game.escort.walkable(front, rear)
+			_check(Gate.local_point(stop_front, Town.origin()).y > 33.0 and Gate.local_point(stop_rear, Town.origin()).y < -33.0,
+				"Swept motion cannot cross posts or wings in either direction")
+			var forward := _gate_world(Vector2(side * (offset - 5.0), -74))
+			var glancing := Gate.local_point(game.escort.walkable(forward, stop_front), Town.origin())
+			_check(absf(glancing.x - side * (offset - 5.0)) < 0.02 and glancing.y > 33.0,
+				"Diagonal movement slides along the base")
+	var doorway := _gate_world(Vector2(0, -75))
+	_check(game.escort.walkable(doorway, _gate_world(Vector2(0, 75))).is_equal_approx(doorway), "The central doorway is walkable")
+	var badger := game.spawn(_gate_world(Vector2(Gate.PILLAR_X, 62)), Escort.Kind.BADGER)
+	var stopped := game.escort.threat_motion(badger, _gate_world(Vector2(Gate.PILLAR_X, -60)))
+	_check(Gate.local_point(stopped, Town.origin()).y > 32.0, "A ground threat is blocked by the pillar")
+
+func _gate_world(local: Vector2) -> Vector2:
+	return Town.origin() + local.rotated(-Gate.YAW)
+
+func _check_town_projection() -> void:
+	var town := stage.arena._town_street
+	_check(town != null and town.transparent_bg and town.footprints.size() > 8, "The street uses a transparent mesh layer with grounded structures")
+	if town == null:
+		return
+	for at: Vector2 in [Town.origin(), Town.origin() + Vector2(232, -114), Town.origin() + Vector2(361, 255)]:
+		var ground := at - Town.origin()
+		var projected := town._camera.unproject_position(Vector3(ground.x, 0, ground.y))
+		_check(projected.distance_to(stage.arena.projection.to_screen(at)) < 0.5, "Town camera and forest projection agree at ground level")
+		_check(projected.distance_to(town._foreground_camera.unproject_position(Vector3(ground.x, 0, ground.y))) < 0.5,
+			"The foreground gate mask uses the same camera projection")
 
 func _decide(escort: Escort, defensive: bool) -> Dictionary:
 	var traveler := escort.traveler

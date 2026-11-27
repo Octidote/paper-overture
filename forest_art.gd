@@ -4,15 +4,11 @@ const Escort = preload("res://escort_run.gd")
 const ForestProjection = preload("res://forest_projection.gd")
 const PROPS = preload("res://assets/escort-props.png")
 const TERRAIN = preload("res://assets/escort-terrain.png")
-const TOWN = preload("res://assets/escort-town.png")
+const TownStreet = preload("res://town_street.gd")
 const CHEST = preload("res://assets/chest-stage.jpg")
 const SIZE := Vector2(1250, 780)
 const PINE := Rect2(16, 6, 701, 486)
 const SHRUB := Rect2(9, 611, 708, 354)
-const GATE := Rect2(787, 2, 741, 493)
-const TEAHOUSE := Rect2(55, 166, 606, 494)
-const INN := Rect2(780, 29, 600, 646)
-const ROOFLINE := Rect2(1480, 407, 680, 203)
 const GOLD := Color("#f8ca80")
 const DANGER := Color("#f08b66")
 const CASE_CLASP := Vector2(0, 46)
@@ -29,25 +25,22 @@ func _init(canvas: Node2D, view: ForestProjection) -> void:
 	for panel in [Vector2i.ZERO, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.ONE]:
 		_materials.append(ImageTexture.create_from_image(sheet.get_region(Rect2i(panel * half + Vector2i(2, 2), half - Vector2i(4, 4)))))
 
-func paint(escort: Escort, time: float) -> void:
+func paint(time: float, town: TownStreet) -> void:
 	var first := _view.center.x - 760.0
 	var last := _view.center.x + 900.0
 	_paint_material(PackedVector2Array([Vector2.ZERO, Vector2(SIZE.x, 0), SIZE, Vector2(0, SIZE.y)]), 0, Color("#7f9a88"))
 	_band(first, last, 97.0, Color(0.64, 0.73, 0.69, 0.27), 1)
 	_band(first, last, 78.0, Color(0.68, 0.74, 0.68, 0.68), 1)
 	_band(first, last, 62.0, Color("#b1b4a0"), 1)
-	if last > Escort.GATE - 192.0:
-		_band(maxf(first, Escort.GATE - 172.0), last, 73.0, Color("#a3ab95"), 3)
-	if last > Escort.BRIDGE_START and first < Escort.BRIDGE_END:
+	if last > Escort.BRIDGE_START - 112.0 and first < Escort.BRIDGE_END + 112.0:
 		_bridge(time)
 	_props(first, last, false)
-	if absf(_view.center.x - Escort.GATE) < 900.0:
-		_town(time)
-		var at := _view.to_screen(Vector2(Escort.GATE + 34.0, Escort.trail_y(Escort.GATE) + 75.0))
-		_prop(GATE, at, Vector2(398, 265))
-	for x in [Escort.CHECKPOINT, Escort.GATE - 117.0, Escort.GATE + 375.0]:
+	if last > Escort.GATE - 278.0:
+		_town_ground(TownStreet.origin())
+		if town != null:
+			_town(town)
+	for x in [Escort.CHECKPOINT, Escort.GATE - 164.0]:
 		_lantern(_view.to_screen(Vector2(x, Escort.trail_y(x) - 78.0)), time)
-	_warnings(escort, time)
 
 func foreground() -> void:
 	_props(_view.center.x - 760.0, _view.center.x + 900.0, true)
@@ -66,10 +59,27 @@ func _band(first: float, last: float, half: float, color: Color, material: int) 
 	_paint_material(top, material, color)
 
 func _paint_material(points: PackedVector2Array, material: int, tint: Color, drift := Vector2.ZERO) -> void:
+	_paint_surface(points, material, PackedColorArray([tint]), drift)
+
+func _paint_surface(points: PackedVector2Array, material: int, colors: PackedColorArray, drift := Vector2.ZERO) -> void:
 	var uv := PackedVector2Array()
+	var tile := Vector2(300, 255) if material == 3 else Vector2(720, 580)
 	for point in points:
-		uv.append((_view.to_world(point) + drift) / Vector2(720, 580))
-	_canvas.draw_polygon(points, PackedColorArray([tint]), uv, _materials[material])
+		uv.append((_view.to_world(point) + drift) / tile)
+	_canvas.draw_polygon(points, colors, uv, _materials[material])
+
+func _ribbon(a: PackedVector2Array, b: PackedVector2Array, material: int, from: Color, to: Color, drift := Vector2.ZERO) -> void:
+	# One strip spans both edges. Colors blend across the width over the world-space texture.
+	var points := a.duplicate()
+	var reverse_edge := b.duplicate()
+	reverse_edge.reverse()
+	points.append_array(reverse_edge)
+	var colors := PackedColorArray()
+	colors.resize(points.size())
+	colors.fill(from)
+	for index in range(a.size(), colors.size()):
+		colors[index] = to
+	_paint_surface(points, material, colors, drift)
 
 func _props(first: float, last: float, near: bool) -> void:
 	for index in range(floori(first / 218.0), ceili(last / 218.0)):
@@ -90,60 +100,64 @@ func _props(first: float, last: float, near: bool) -> void:
 func _prop(source: Rect2, foot: Vector2, size: Vector2, tint := Color.WHITE) -> void:
 	_canvas.draw_texture_rect_region(PROPS, Rect2(foot - Vector2(size.x * 0.5, size.y), size), source, tint)
 
-func _town(time: float) -> void:
-	var gate := Vector2(Escort.GATE, Escort.trail_y(Escort.GATE))
-	var lane := PackedVector2Array([Vector2(254, 56), Vector2(296, 55), Vector2(296, 150),
-		Vector2(294, 260), Vector2(317, 307), Vector2(377, 322), Vector2(458, 327),
-		Vector2(455, 357), Vector2(377, 354), Vector2(296, 338), Vector2(261, 291),
-		Vector2(260, 233), Vector2(264, 146)])
-	for index in range(lane.size()):
-		lane[index] = _view.to_screen(gate + lane[index])
-	_paint_material(lane, 3, Color("#8c9882"))
-	var roofs := _view.to_screen(gate + Vector2(579, -219))
-	_town_prop(ROOFLINE, roofs, Vector2(343, 102), Color("#b5b7a3"))
-	var tea := _view.to_screen(gate + Vector2(269, -92))
-	var inn := _view.to_screen(gate + Vector2(424, 311))
-	_shop_landing(tea, 0.94, time)
-	_shop_landing(inn, 1.08, time + 2.2)
-	_town_prop(TEAHOUSE, tea, Vector2(217, 177), Color("#f0e3ca"))
-	_town_prop(INN, inn, Vector2(205, 221), Color("#e8d8ba"))
+func _town(town: TownStreet) -> void:
+	for footprint in town.footprints:
+		var shadow := PackedVector2Array()
+		for point in footprint:
+			shadow.append(_view.to_screen(point + Vector2(5, 8)))
+		_canvas.draw_polygon(shadow, PackedColorArray([Color("#121a1650"), Color("#121a1640"),
+			Color("#121a162c"), Color("#121a1640")]))
+	_canvas.draw_texture_rect(town.get_texture(), Rect2(Vector2.ZERO, SIZE), false)
 
-func _town_prop(source: Rect2, foot: Vector2, size: Vector2, tone: Color) -> void:
-	_canvas.draw_texture_rect_region(TOWN, Rect2(foot - Vector2(size.x * 0.5, size.y), size), source, tone)
-
-func _shop_landing(foot: Vector2, size: float, time: float) -> void:
-	var apron := PackedVector2Array([Vector2(-88, -20), Vector2(82, -23), Vector2(103, 17), Vector2(-77, 27)])
-	for index in range(apron.size()):
-		apron[index] = foot + apron[index] * size
-	_paint_material(apron, 3, Color("#879479cc"))
-	_canvas.draw_set_transform(foot + Vector2(4, 9), 0, Vector2.ONE * size * Vector2(1, 0.39))
-	_canvas.draw_circle(Vector2.ZERO, 89.0, Color("#171c1930"), true, -1, true)
-	_canvas.draw_circle(Vector2.ZERO, 74.0, Color("#171c193c"), true, -1, true)
-	for ring in range(4, 0, -1):
-		var light := 0.029 + 0.007 * sin(time * 3.7)
-		_canvas.draw_circle(Vector2(-18, 31), 16.0 + ring * 9.0, Color(1.0, 0.59, 0.29, light), true, -1, true)
-	_canvas.draw_set_transform(Vector2.ZERO)
+func _town_ground(gate: Vector2) -> void:
+	var north := PackedVector2Array()
+	var south := PackedVector2Array()
+	var outside_north := PackedVector2Array()
+	var outside_south := PackedVector2Array()
+	var gutter_colors := PackedColorArray()
+	var paving_colors := PackedColorArray()
+	for index in range(33):
+		var dx := -264.0 + index * 41.0
+		var x := gate.x + dx
+		var y := Escort.trail_y(x)
+		var half := lerpf(63.0, 114.0, smoothstep(-48.0, 242.0, dx)) + 7.0 * sin(index * 1.73)
+		# The south row opens onto a wider forecourt carved out of the same street.
+		var court := smoothstep(139.0, 292.0, dx) * (1.0 - smoothstep(630.0, 840.0, dx))
+		var south_y := y + half + 187.0 * court
+		north.append(_view.to_screen(Vector2(x, y - half)))
+		south.append(_view.to_screen(Vector2(x, south_y)))
+		outside_north.append(_view.to_screen(Vector2(x, y - half - 34.0)))
+		outside_south.append(_view.to_screen(Vector2(x, south_y + 36.0 + 24.0 * court)))
+		paving_colors.append(Color(0.74, 0.79, 0.65, smoothstep(-264.0, -100.0, dx)))
+		gutter_colors.append(Color(0.65, 0.73, 0.60, 0.0))
+	for pair in [[outside_north, north], [outside_south, south]]:
+		var inner: PackedVector2Array = pair[1].duplicate()
+		inner.reverse()
+		var edge: PackedVector2Array = pair[0].duplicate()
+		edge.append_array(inner)
+		var edge_colors := gutter_colors.duplicate()
+		var reversed_colors := paving_colors.duplicate()
+		reversed_colors.reverse()
+		edge_colors.append_array(reversed_colors)
+		_paint_surface(edge, 3, edge_colors)
+	south.reverse()
+	north.append_array(south)
+	var reverse_paving := paving_colors.duplicate()
+	reverse_paving.reverse()
+	paving_colors.append_array(reverse_paving)
+	_paint_surface(north, 3, paving_colors)
 
 func _bridge(time: float) -> void:
 	var origin: Vector2 = _view.to_screen(Vector2(Escort.BRIDGE_START, 6.0))
 	var end: Vector2 = _view.to_screen(Vector2(Escort.BRIDGE_END, 6.0))
 	var width := end.x - origin.x
-	var banks := PackedVector2Array()
-	var other := PackedVector2Array()
-	for index in range(14):
-		var y := 60.0 * index
-		var bend := 9.0 * sin(index * 0.78)
-		banks.append(Vector2(origin.x + 23.0 + bend, y))
-		other.append(Vector2(end.x - 23.0 + bend, y))
-	other.reverse()
-	banks.append_array(other)
-	_paint_material(banks, 2, Color("#9eb8b7"), Vector2(0, -time * 24.0))
-	for index in range(25):
-		var x := origin.x + 35.0 + fposmod(index * 69.3, width - 84.0)
-		var y := fposmod(index * 93.4 + time * (13.0 + index % 4), SIZE.y)
-		_canvas.draw_line(Vector2(x, y), Vector2(x + 13.0 + index % 6 * 4.0, y + 5), Color("#91a9984f"), 1.4, true)
+	_river(time)
+	_bridge_approach(origin, -1.0)
+	_bridge_approach(end, 1.0)
 	var deck := Rect2(origin.x, origin.y - 48, width, 96)
-	_canvas.draw_rect(deck.grow(5), Color("#1b241f"))
+	var shadow := Rect2(deck.position + Vector2(0, 8), deck.size + Vector2(0, 10))
+	_canvas.draw_rect(shadow, Color("#17231f70"))
+	_canvas.draw_rect(deck.grow(3), Color("#302b21"))
 	_canvas.draw_texture_rect_region(CHEST, deck, Rect2(338, 362, 997, 205), Color("#ebc49b"))
 	for index in range(15):
 		var x := origin.x + (index + 1) * width / 16.0
@@ -154,6 +168,76 @@ func _bridge(time: float) -> void:
 			var at := Vector2(origin.x + index * width / 6.0, rail)
 			_canvas.draw_line(at, at - Vector2(0, 15), Color("#392b20"), 6.0, true)
 			_canvas.draw_circle(at - Vector2(0, 15), 3.5, Color("#d8a661"), true, -1, true)
+
+func _bank_x(y: float, side: float) -> float:
+	var bridge_edge := Escort.BRIDGE_START + 24.0 if side < 0.0 else Escort.BRIDGE_END - 24.0
+	var bank := smoothstep(62.0, 200.0, absf(y - 6.0))
+	return bridge_edge + bank * (31.0 * sin(y * 0.0081 + side * 0.75) + 15.0 * sin(y * 0.0202 - side))
+
+func _shore_edge(side: float, offset: float) -> PackedVector2Array:
+	var edge := PackedVector2Array()
+	var first := floori((_view.to_world(Vector2.ZERO).y - 48.0) / 26.0)
+	var last := ceili((_view.to_world(SIZE).y + 48.0) / 26.0)
+	for index in range(first, last + 1):
+		var y := index * 26.0
+		var fringe := 1.0 + sin(y * 0.021 + side) * 0.20
+		edge.append(_view.to_screen(Vector2(_bank_x(y, side) + side * offset * fringe, y)))
+	return edge
+
+func _river(time: float) -> void:
+	var drift := Vector2(0, -time * 18.0)
+	var deep := Color("#829fa4")
+	_ribbon(_shore_edge(-1.0, 0.0), _shore_edge(1.0, 0.0), 2, deep, deep, drift)
+	for side: float in [-1.0, 1.0]:
+		var wet := _shore_edge(side, 11.0)
+		_ribbon(_shore_edge(side, 62.0), wet, 1, Color("#7f886800"), Color("#77765cd8"))
+		_ribbon(wet, _shore_edge(side, -15.0), 1, Color("#77765cd8"), Color("#555d4b00"))
+		var shallows := _shore_edge(side, -18.0)
+		var shallow_color := Color("#9aa9938c")
+		_ribbon(_shore_edge(side, 7.0), shallows, 2, Color("#8f9e7b00"), shallow_color, drift)
+		_ribbon(shallows, _shore_edge(side, -79.0), 2, shallow_color, Color("#829fa400"), drift)
+		_shore_details(side)
+	for index in range(25):
+		var y := -660.0 + fposmod(index * 93.4 + time * (18.0 + index % 4), 1320.0)
+		var x := lerpf(_bank_x(y, -1), _bank_x(y, 1), 0.10 + fposmod(index * 0.217, 0.77))
+		var at := _view.to_screen(Vector2(x, y))
+		_canvas.draw_line(at, at + Vector2(13.0 + index % 6 * 4.0, 5), Color("#a1b6ab46"), 1.2, true)
+
+func _shore_details(side: float) -> void:
+	for index in range(10):
+		var y := -545.0 + index * 121.0 + side * 21.0 + 30.0 * sin(index * 1.67 + side)
+		if absf(y - 6.0) < 94.0:
+			continue
+		var bank := _bank_x(y, side)
+		var edge := _view.to_screen(Vector2(bank + side * 19.0, y))
+		if index % 3 != 1:
+			var land := _view.to_screen(Vector2(bank + side * 42.0, y - 8.0))
+			_prop(SHRUB, land, Vector2(73, 36), Color("#aeb88a"))
+		for rock in range(1 + (index * 5) % 3):
+			var at := edge + Vector2(side * (rock * 11.0 - 9.0), rock * 8.0 - 3.0)
+			var size := 0.63 + 0.43 * absf(sin(index * 1.23 + rock * 2.1 + side))
+			_canvas.draw_set_transform(at, 0.25 * sin(index + rock), Vector2.ONE * size)
+			_canvas.draw_colored_polygon(PackedVector2Array([Vector2(-10, 3), Vector2(-7, -5),
+				Vector2(2, -8), Vector2(11, -3), Vector2(9, 4)]), Color("#384238"))
+			_canvas.draw_colored_polygon(PackedVector2Array([Vector2(-8, 0), Vector2(-4, -6),
+				Vector2(3, -7), Vector2(9, -3), Vector2(5, 2)]), Color("#6f755b"))
+			_canvas.draw_set_transform(Vector2.ZERO)
+		if index % 2 == 0:
+			for reed in range(4):
+				var foot := edge + Vector2(side * (5.0 + reed * 3.0), 10.0)
+				var tip := foot + Vector2((reed - 1.5) * 4.0, -12.0 - (reed * 7) % 12)
+				_canvas.draw_line(foot, tip, Color("#7b8053"), 1.7, true)
+
+func _bridge_approach(at: Vector2, side: float) -> void:
+	var footprint := PackedVector2Array([at + Vector2(side * 57, -38), at + Vector2(side * 36, -47),
+		at + Vector2(-side * 16, -53), at + Vector2(-side * 16, 59),
+		at + Vector2(side * 31, 53), at + Vector2(side * 59, 39)])
+	var colors := PackedColorArray([Color("#817b6500"), Color("#9c9473b9"), Color("#afa888"),
+		Color("#69674f"), Color("#928870ac"), Color("#817b6500")])
+	_paint_surface(footprint, 3, colors)
+	var base := at + Vector2(-side * 11, 47)
+	_canvas.draw_line(base - Vector2(16, 0), base + Vector2(16, 0), Color("#b0a07c"), 4.4, true)
+	_canvas.draw_line(base - Vector2(15, -5), base + Vector2(15, 5), Color("#564d3d"), 2.8, true)
 
 func _lantern(at: Vector2, time: float) -> void:
 	if at.x < -75.0 or at.x > SIZE.x + 75.0:
@@ -226,7 +310,7 @@ static func draw_case(canvas: Node2D, handle: Vector2, size: float, swing := 0.0
 	canvas.draw_circle(CASE_CLASP, 2.6, Color("#3c291e") * tint, true, -1, true)
 	canvas.draw_set_transform(Vector2.ZERO)
 
-func _warnings(escort: Escort, time: float) -> void:
+func warnings(escort: Escort, time: float) -> void:
 	for threat in escort.threats.values():
 		if threat.motion not in [Escort.Motion.WARN, Escort.Motion.ATTACK]:
 			continue

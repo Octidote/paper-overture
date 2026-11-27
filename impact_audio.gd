@@ -24,6 +24,7 @@ func _ready() -> void:
 	_chain.volume_db = -6.0
 	_drop.stream = DROP
 	for voice in [_contact, _chain, _drop]:
+		voice.bus = &"Effects"
 		add_child(voice)
 
 func stop() -> void:

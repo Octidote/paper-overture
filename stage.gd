@@ -8,6 +8,7 @@ const ImpactAudio = preload("res://impact_audio.gd")
 const Tutorial = preload("res://tutorial.gd")
 const ChapterTransition = preload("res://chapter_transition.gd")
 const Escort = preload("res://escort_run.gd")
+const PlayerSettings = preload("res://player_settings.gd")
 const CHEST_UI = preload("res://assets/chest-interface.png")
 const OPERA_UI = preload("res://assets/opera-ui.png")
 const TITLE_WORDMARK = preload("res://assets/title-wordmark.png")
@@ -32,6 +33,8 @@ const FOLD := Color("#ab8055a6")
 const PLAYBILL_TONE := Color(0.95, 0.94, 0.93)
 const STORY_TITLE := "第一关 · 戏箱初开"
 const CHAPTER_TWO_TITLE := "第二关 · 林间送箱"
+const CHAPTER_ART := ["res://assets/chapter-preview-chest.jpg", "res://assets/chapter-preview-forest.jpg"]
+const CHAPTER_GOALS := ["学会用三件乐器出招，守住台心灯火。", "穿过松径和溪桥，护送旅人进镇。"]
 
 enum Mode { TRIAL, STORY }
 enum ChapterView { NONE, TRANSITION }
@@ -57,6 +60,16 @@ var _playbill_paper := _atlas_piece(OPERA_UI, PLAYBILL_ART)
 var settings_sound: Button
 var settings_display: Button
 var settings_path := "user://settings.cfg"
+var progress_path := "user://story_progress.cfg"
+var preferences := PlayerSettings.new()
+var _settings_page := 0
+var _capture_key := -1
+var _key_buttons: Array[Button] = []
+var _key_status: Label
+var _fps_choice: OptionButton
+var _chapter_pick := 0
+var _chapter_cards: Array[Button] = []
+var _chapter_cleared: Array[int] = []
 var _windowed_size := Vector2i(SIZE)
 var wave_heading: Label
 var wave_counter: Label
@@ -72,6 +85,7 @@ var transfer: Array[Button] = []
 var transfer_faces: Array[Control] = []
 var transfer_wood: Array[TextureRect] = []
 var transfer_titles: Array[Label] = []
+var transfer_keys: Array[Label] = []
 var transfer_progress: Array[ColorRect] = []
 var drum := AudioStreamPlayer.new()
 var action_audio: Array[AudioStreamPlayer] = []
@@ -84,6 +98,7 @@ var showing_settings := false
 var fullscreen := false
 var confirming_exit := false
 var story_intro := false
+var showing_chapters := false
 var mode := Mode.TRIAL
 var tutorial: Tutorial
 var accumulator := 0.0
@@ -97,6 +112,7 @@ var meter_time := 0.0
 
 func _ready() -> void:
 	_load_settings()
+	_load_story_progress()
 	font_main = load("res://assets/text.woff2") if ResourceLoader.exists("res://assets/text.woff2") else ThemeDB.fallback_font
 	font_title = load("res://assets/title.woff2") if ResourceLoader.exists("res://assets/title.woff2") else font_main
 	arena.position = STAGE_AT
@@ -255,7 +271,9 @@ func _build_instrument_plaques() -> void:
 		transfer_wood.append(wood)
 		_glyph(face, i, Vector2(11, 0), data.tint)
 		transfer_titles.append(_label(face, data.title, Rect2(77, 2, 58, 39), 22, PAPER, false, true))
-		_label(face, str(i + 1), Rect2(54, 5, 20, 34), 14, DIM, true)
+		var key := _label(face, preferences.key_label(i + 5), Rect2(50, 5, 25, 34), 14, DIM, true)
+		key.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		transfer_keys.append(key)
 		_rect(face, Rect2(77, 39, 71, 1.5), DARK_COPPER)
 		transfer_progress.append(_rect(face, Rect2(77, 39, 0, 1.5), GOLD))
 
@@ -268,6 +286,7 @@ func _clip(path: String, db := 0.0, polyphony := 3) -> AudioStreamPlayer:
 	player.stream = load("res://assets/" + path + ".wav")
 	player.volume_db = db
 	player.max_polyphony = polyphony
+	player.bus = &"Effects"
 	add_child(player)
 	return player
 
@@ -278,6 +297,7 @@ func _build_audio() -> void:
 	track.loop_end = 661500
 	drum.stream = track
 	drum.volume_db = -4.0
+	drum.bus = &"Music"
 	add_child(drum)
 	for pair in [["pipa", -1.0], ["suona", -3.0], ["bells", -2.0]]:
 		action_audio.append(_clip(pair[0], pair[1]))
@@ -302,6 +322,7 @@ func _stop_audio() -> void:
 
 func _toggle_sound() -> void:
 	muted = not muted
+	preferences.apply_audio(muted)
 	sound_button.text = _sound_text()
 	if is_instance_valid(settings_sound):
 		settings_sound.text = _sound_text()
@@ -323,6 +344,8 @@ func _toggle_fullscreen() -> void:
 	_save_settings()
 
 func _set_fullscreen(enabled: bool) -> void:
+	if enabled == fullscreen:
+		return
 	var window := get_window()
 	if enabled:
 		_windowed_size = window.size
@@ -334,13 +357,15 @@ func _set_fullscreen(enabled: bool) -> void:
 
 func _load_settings() -> void:
 	var config := ConfigFile.new()
-	if settings_path.is_empty() or config.load(settings_path) != OK:
-		return
-	var saved_mute: Variant = config.get_value("audio", "muted", false)
-	var saved_fullscreen: Variant = config.get_value("display", "fullscreen", false)
-	muted = saved_mute is bool and saved_mute
-	if saved_fullscreen is bool and saved_fullscreen:
-		_set_fullscreen(true)
+	if not settings_path.is_empty() and config.load(settings_path) == OK:
+		preferences.load_from(config)
+		var saved_mute: Variant = config.get_value("audio", "muted", false)
+		var saved_fullscreen: Variant = config.get_value("display", "fullscreen", false)
+		muted = saved_mute is bool and saved_mute
+		if saved_fullscreen is bool and saved_fullscreen:
+			_set_fullscreen(true)
+	preferences.apply_audio(muted)
+	preferences.apply_display()
 
 func _save_settings() -> void:
 	if settings_path.is_empty():
@@ -348,8 +373,33 @@ func _save_settings() -> void:
 	var config := ConfigFile.new()
 	config.set_value("audio", "muted", muted)
 	config.set_value("display", "fullscreen", fullscreen)
+	preferences.write_to(config)
 	if config.save(settings_path) != OK:
 		push_warning("Could not save the local game settings.")
+
+func _load_story_progress() -> void:
+	var config := ConfigFile.new()
+	if progress_path.is_empty() or config.load(progress_path) != OK:
+		return
+	var cleared: Variant = config.get_value("story", "cleared_chapters", [])
+	if cleared is Array:
+		for chapter in [1, 2]:
+			if chapter in cleared:
+				_chapter_cleared.append(chapter)
+
+func _record_story_clear() -> void:
+	if mode != Mode.STORY or model.state != Model.State.WON:
+		return
+	var chapter := 2 if model.escort != null else 1
+	if chapter in _chapter_cleared:
+		return
+	_chapter_cleared.append(chapter)
+	if progress_path.is_empty():
+		return
+	var config := ConfigFile.new()
+	config.set_value("story", "cleared_chapters", _chapter_cleared)
+	if config.save(progress_path) != OK:
+		push_warning("Could not save the local story progress.")
 
 func _live() -> bool:
 	return chapter_view == ChapterView.NONE and not paused and not showing_settings and model.state in [Model.State.PREPARE, Model.State.FIGHT]
@@ -386,6 +436,7 @@ func _reset_run(keep_transition := false) -> void:
 	showing_settings = false
 	confirming_exit = false
 	story_intro = false
+	showing_chapters = false
 	tutorial = null
 
 func _begin_run() -> void:
@@ -406,6 +457,18 @@ func _open_story() -> void:
 	mode = Mode.STORY
 	story_intro = true
 	_begin_run()
+
+func _toggle_chapters() -> void:
+	showing_chapters = not showing_chapters
+	_redraw_cover()
+
+func _start_selected_chapter() -> void:
+	if not showing_chapters:
+		return
+	if _chapter_pick == 0:
+		_open_story()
+	else:
+		_start_escort(false)
 
 func _start_tutorial() -> void:
 	story_intro = false
@@ -541,6 +604,7 @@ func _equip(index: int) -> void:
 	_update_hud()
 
 func _lose_focus() -> void:
+	_end_rebind()
 	if chapter_view == ChapterView.TRANSITION:
 		chapter_suspended = true
 		if chapter_audio.playing:
@@ -566,23 +630,33 @@ func _pause() -> void:
 
 func _toggle_settings() -> void:
 	showing_settings = not showing_settings
+	_settings_page = 0
+	_capture_key = -1
 	_redraw_cover(not showing_settings)
 
 func _redraw_cover(focus_settings := false) -> void:
 	settings_sound = null
 	settings_display = null
+	_chapter_cards.clear()
+	_key_buttons.clear()
+	_key_status = null
+	_fps_choice = null
 	for child in cover_copy.get_children():
 		cover_copy.remove_child(child)
 		child.queue_free()
 	var main_menu := model.state == Model.State.READY and not story_intro
 	title_backdrop.visible = main_menu
-	title_backdrop.track_pointer = main_menu and not showing_settings
+	title_backdrop.track_pointer = main_menu and not showing_settings and not showing_chapters
 	cover_copy.position = Vector2.ZERO if main_menu else (SIZE - STAGE_SIZE) * 0.5
 	cover_copy.size = SIZE if main_menu else STAGE_SIZE
 	cover_shade.color = Color("#101a16") if main_menu else Color("#09110ed2")
 	if showing_settings:
 		cover.show()
 		_settings_cover()
+		return
+	if showing_chapters:
+		cover.show()
+		_chapter_select_cover()
 		return
 	if main_menu:
 		cover.show()
@@ -620,6 +694,60 @@ func _story_intro_cover() -> void:
 	var start := _menu_button(cover_copy, "开始练习", Rect2(381, 349, 198, 53), _start_tutorial)
 	_focus_menu_button.call_deferred(start)
 
+func _chapter_select_cover() -> void:
+	_rect(cover_copy, Rect2(Vector2.ZERO, SIZE), Color("#1017119f"))
+	_paper_sheet(cover_copy, Rect2(135, 89, 980, 602))
+	_fold_corner(cover_copy, Vector2(1111, 93), 27.0, FOLD)
+	_label(cover_copy, "剧情选关", Rect2(182, 125, 600, 73), 46, INK, false, true)
+	_label(cover_copy, "已通关 %d / 2" % _chapter_cleared.size(), Rect2(924, 151, 140, 30), 17, INK, true)
+	_rect(cover_copy, Rect2(182, 208, 886, 1), Color("#97513971"))
+	for index in range(2):
+		var area := Rect2(182 + 455 * index, 234, 431, 324)
+		var card := _button(cover_copy, "", area, _pick_chapter.bind(index))
+		card.name = "ChapterCard%d" % (index + 1)
+		card.focus_mode = Control.FOCUS_ALL
+		card.tooltip_text = [STORY_TITLE, CHAPTER_TWO_TITLE][index]
+		card.focus_entered.connect(_pick_chapter.bind(index))
+		var photo := TextureRect.new()
+		photo.texture = load(CHAPTER_ART[index])
+		photo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		photo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		photo.position = Vector2(9, 9)
+		photo.size = Vector2(413, 203)
+		photo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.add_child(photo)
+		var cleared := _chapter_cleared.has(index + 1)
+		_rect(card, Rect2(314, 22, 94, 30), Color("#2a4637ed") if cleared else Color("#24251de6"))
+		_label(card, "已通关" if cleared else "未通关", Rect2(314, 22, 94, 30), 15, PAPER, true)
+		_label(card, [STORY_TITLE, CHAPTER_TWO_TITLE][index], Rect2(21, 224, 386, 42), 26, INK, false, true)
+		_label(card, CHAPTER_GOALS[index], Rect2(22, 276, 386, 26), 17, INK)
+		_chapter_cards.append(card)
+	var back := _menu_button(cover_copy, "返回", Rect2(182, 599, 156, 50), _toggle_chapters)
+	var start := _menu_button(cover_copy, "开始关卡", Rect2(849, 599, 219, 50), _start_selected_chapter)
+	_link_menu_focus([_chapter_cards[0], _chapter_cards[1], start, back])
+	_pick_chapter(_chapter_pick)
+	_focus_menu_button.call_deferred(_chapter_cards[_chapter_pick])
+
+func _pick_chapter(index: int) -> void:
+	_chapter_pick = index
+	for current in range(_chapter_cards.size()):
+		var card := _chapter_cards[current]
+		var selected := current == index
+		var border := Color("#9b4833") if selected else Color("#9f8b6c")
+		var paper := Color("#f8e5bc") if selected else Color("#e5cfa6")
+		card.add_theme_stylebox_override("normal", _flat_box(paper, border, 3 if selected else 1))
+		card.add_theme_stylebox_override("hover", _flat_box(paper.lightened(0.13), VERMILION, 3))
+		card.add_theme_stylebox_override("pressed", _flat_box(paper.darkened(0.08), VERMILION, 3))
+		card.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+
+func _flat_box(fill: Color, border: Color, width: int) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = fill
+	box.border_color = border
+	box.set_border_width_all(width)
+	box.set_corner_radius_all(4)
+	return box
+
 func _build_chapter_caption() -> void:
 	chapter_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	chapter_transition.add_child(chapter_caption)
@@ -643,7 +771,13 @@ func _pause_cover(focus_settings: bool) -> void:
 
 func _menu_button(parent: Control, value: String, area: Rect2, callback: Callable) -> Button:
 	var node := _button(parent, value, area, callback)
+	_style_menu_button(node)
+	return node
+
+func _style_menu_button(node: Button) -> void:
 	node.focus_mode = Control.FOCUS_ALL
+	node.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	node.add_theme_font_override("font", font_title)
 	node.add_theme_font_size_override("font_size", 22)
 	var press_tone := Color(0.83, 0.80, 0.77)
 	var jade := _paper_skin(_jade_paper, Color.WHITE)
@@ -674,7 +808,6 @@ func _menu_button(parent: Control, value: String, area: Rect2, callback: Callabl
 	node.add_theme_stylebox_override("focus", focus)
 	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
 		node.add_theme_color_override(state, PAPER)
-	return node
 
 func _title_cover(focus_settings: bool) -> void:
 	_label(cover_copy, "锦衣 Studio「文脉新生」", Rect2(81, 94, 407, 43), 16, Color("#e6c5a3"))
@@ -687,14 +820,13 @@ func _title_cover(focus_settings: bool) -> void:
 	title.size = Vector2(449, 150)
 	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cover_copy.add_child(title)
-	_label(cover_copy, "踩准鼓点，把纸怪推出戏台。\n用琵琶、唢呐和编钟守住三盏灯。", Rect2(81, 362, 495, 78), 21, Color("#dfd2b9"))
-	var start := _menu_button(cover_copy, "剧情模式", Rect2(81, 460, 246, 48), _open_story)
-	var trial := _menu_button(cover_copy, "守台试炼", Rect2(81, 515, 246, 48), _new_round)
-	var settings := _menu_button(cover_copy, "设置", Rect2(81, 570, 246, 48), _toggle_settings)
+	var start := _menu_button(cover_copy, "剧情模式", Rect2(81, 390, 246, 48), _toggle_chapters)
+	var trial := _menu_button(cover_copy, "守台试炼", Rect2(81, 445, 246, 48), _new_round)
+	var settings := _menu_button(cover_copy, "设置", Rect2(81, 500, 246, 48), _toggle_settings)
 	_link_menu_focus([start, trial, settings])
 	_focus_menu_button.call_deferred(settings if focus_settings else start)
 
-func _link_menu_focus(actions: Array[Button]) -> void:
+func _link_menu_focus(actions: Array[Control]) -> void:
 	for index in range(actions.size()):
 		var previous := actions[posmod(index - 1, actions.size())].get_path()
 		var next := actions[(index + 1) % actions.size()].get_path()
@@ -765,7 +897,7 @@ func _upgrade_cover() -> void:
 		var explain: String = data.upgrade_descriptions[rank] if rank < 2 else "补一盏灯。满灯时抵挡下一次熄灯。"
 		var header: String = "%s · %d阶" % [data.title, rank + 1] if rank < 2 else "%s已满阶" % data.title
 		_fold_corner(card, Vector2(252, 4), 20.0, FOLD)
-		_label(card, str(index + 1), Rect2(19, 16, 25, 27), 17, VERMILION, true, true)
+		_label(card, preferences.key_label(index + 5), Rect2(10, 16, 66, 27), 17, VERMILION, true, true)
 		_glyph(card, index, Vector2(105, 24), tint)
 		_label(card, header, Rect2(8, 76, 240, 26), 15, INK, true)
 		_label(card, featured, Rect2(8, 101, 240, 52), 32, tint, true, true)
@@ -779,15 +911,186 @@ func _settings_cover() -> void:
 	body.size = STAGE_SIZE
 	body.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cover_copy.add_child(body)
-	_paper_sheet(body, Rect2(240, 101, 480, 360))
-	_fold_corner(body, Vector2(716, 105), 24.0, FOLD)
-	_label(body, "设置", Rect2(240, 128, 480, 62), 39, INK, true, true)
-	_rect(body, Rect2(294, 194, 372, 1.0), Color("#97513971"))
-	settings_sound = _menu_button(body, _sound_text(), Rect2(377, 218, 206, 48), _toggle_sound)
-	settings_display = _menu_button(body, _display_text(), Rect2(377, 278, 206, 48), _toggle_fullscreen)
-	var back := _menu_button(body, "返回", Rect2(377, 368, 206, 48), _toggle_settings)
-	_link_menu_focus([settings_sound, settings_display, back])
-	_focus_menu_button.call_deferred(settings_sound)
+	_paper_sheet(body, Rect2(95, 25, 770, 510))
+	_fold_corner(body, Vector2(861, 29), 26.0, FOLD)
+	_label(body, "设置", Rect2(141, 43, 242, 57), 40, INK, false, true)
+	var controls: Array[Control] = []
+	for index in range(3):
+		var tab := _menu_button(body, ["音频", "显示", "操作"][index], Rect2(143 + 226 * index, 111, 222, 44), _show_settings_page.bind(index))
+		controls.append(tab)
+		if index == _settings_page:
+			_rect(body, Rect2(tab.position.x + 31, 160, 160, 3), VERMILION)
+	_rect(body, Rect2(144, 168, 672, 1), Color("#97513971"))
+	var first: Control
+	match _settings_page:
+		0:
+			settings_sound = _menu_button(body, _sound_text(), Rect2(643, 187, 171, 42), _toggle_sound)
+			first = settings_sound
+			controls.append(settings_sound)
+			_label(body, "游戏声音", Rect2(147, 186, 180, 43), 22, INK, false, true)
+			for index in range(3):
+				controls.append(_volume_slider(body, index, 250 + 61 * index))
+		1:
+			_label(body, "显示模式", Rect2(147, 194, 270, 44), 22, INK, false, true)
+			settings_display = _menu_button(body, _display_text(), Rect2(643, 194, 171, 44), _toggle_fullscreen)
+			first = settings_display
+			_label(body, "帧率上限", Rect2(147, 261, 270, 44), 22, INK, false, true)
+			_fps_choice = _frame_limit_picker(body)
+			_label(body, "垂直同步", Rect2(147, 328, 270, 44), 22, INK, false, true)
+			var vsync_button := _menu_button(body, _vsync_text(), Rect2(643, 328, 171, 44), _toggle_vsync)
+			vsync_button.name = "Vsync"
+			controls.append_array([settings_display, _fps_choice, vsync_button])
+			_label(body, "要让帧率高于显示器刷新率，请关闭垂直同步。", Rect2(147, 393, 655, 31), 16, INK)
+		2:
+			controls.append_array(_key_controls(body))
+			first = _key_buttons[0]
+	_rect(body, Rect2(144, 446, 672, 1), Color("#97513971"))
+	var restore := _menu_button(body, "恢复本页默认", Rect2(144, 464, 190, 43), _reset_settings_page)
+	var back := _menu_button(body, "返回", Rect2(660, 464, 155, 43), _toggle_settings)
+	controls.append_array([restore, back])
+	_link_menu_focus(controls)
+	_focus_menu_button.call_deferred(first)
+
+func _show_settings_page(index: int) -> void:
+	if _settings_page == index:
+		return
+	_capture_key = -1
+	_settings_page = index
+	_redraw_cover()
+
+func _volume_slider(parent: Control, index: int, y: float) -> HSlider:
+	var caption: String = ["总音量", "背景音乐", "音效"][index]
+	_label(parent, caption, Rect2(147, y, 187, 42), 22, INK, false, true)
+	var value := _label(parent, "%d%%" % preferences.volumes[index], Rect2(743, y, 71, 42), 19, INK, true)
+	var slider := HSlider.new()
+	slider.name = ["MasterVolume", "MusicVolume", "EffectsVolume"][index]
+	slider.position = Vector2(367, y + 8)
+	slider.size = Vector2(362, 26)
+	slider.min_value = 0
+	slider.max_value = 100
+	slider.step = 5
+	slider.value = preferences.volumes[index]
+	slider.tooltip_text = caption
+	slider.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var track := _flat_box(Color("#755e454d"), Color("#795840"), 1)
+	track.content_margin_top = 4
+	track.content_margin_bottom = 4
+	slider.add_theme_stylebox_override("slider", track)
+	var fill := _flat_box(Color("#537662"), Color("#537662"), 1)
+	fill.content_margin_top = 4
+	fill.content_margin_bottom = 4
+	slider.add_theme_stylebox_override("grabber_area", fill)
+	slider.add_theme_stylebox_override("grabber_area_highlight", fill)
+	slider.value_changed.connect(func(level: float) -> void:
+		preferences.volumes[index] = roundi(level)
+		value.text = "%d%%" % preferences.volumes[index]
+		preferences.apply_audio(muted)
+		_save_settings())
+	parent.add_child(slider)
+	return slider
+
+func _frame_limit_picker(parent: Control) -> OptionButton:
+	var picker := OptionButton.new()
+	picker.name = "FrameLimit"
+	picker.position = Vector2(643, 261)
+	picker.size = Vector2(171, 44)
+	picker.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_style_menu_button(picker)
+	picker.add_theme_font_size_override("font_size", 20)
+	picker.add_theme_constant_override("arrow_margin", 12)
+	picker.add_theme_constant_override("modulate_arrow", 1)
+	for limit in PlayerSettings.FRAME_LIMITS:
+		picker.add_item("不限" if limit == 0 else "%d FPS" % limit)
+	picker.selected = PlayerSettings.FRAME_LIMITS.find(preferences.frame_limit)
+	picker.item_selected.connect(func(index: int) -> void:
+		preferences.frame_limit = PlayerSettings.FRAME_LIMITS[index]
+		preferences.apply_display()
+		_save_settings())
+	var popup := picker.get_popup()
+	popup.add_theme_font_override("font", font_main)
+	popup.add_theme_font_size_override("font_size", 19)
+	var base := _flat_box(Color("#2c4136"), COPPER, 1)
+	for edge in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+		base.set_content_margin(edge, 7)
+	popup.add_theme_stylebox_override("panel", base)
+	popup.add_theme_stylebox_override("hover", _flat_box(VERMILION, COPPER, 1))
+	popup.add_theme_color_override("font_color", PAPER)
+	popup.add_theme_color_override("font_hover_color", GOLD)
+	parent.add_child(picker)
+	return picker
+
+func _vsync_text() -> String:
+	return "开启" if preferences.vsync else "关闭"
+
+func _toggle_vsync() -> void:
+	preferences.vsync = not preferences.vsync
+	var button := cover_copy.find_child("Vsync", true, false) as Button
+	button.text = _vsync_text()
+	preferences.apply_display()
+	_save_settings()
+
+func _key_controls(parent: Control) -> Array[Button]:
+	var captions := ["向上移动", "向左移动", "向下移动", "向右移动", "键盘出招", "切换琵琶", "切换唢呐", "切换编钟"]
+	for index in range(captions.size()):
+		var x := 147.0 if index < 4 else 494.0
+		var y := 185.0 + (index % 4) * 51.0
+		_label(parent, captions[index], Rect2(x, y, 175, 39), 20, INK, false, true)
+		var binding := _menu_button(parent, preferences.key_label(index), Rect2(x + 181, y, 135, 39), _begin_rebind.bind(index))
+		binding.name = "Binding%d" % index
+		binding.add_theme_font_size_override("font_size", 19)
+		_key_buttons.append(binding)
+	_key_status = _label(parent, "方向键移动 · 左键出招 · Esc 暂停", Rect2(147, 398, 660, 29), 16, INK)
+	return _key_buttons
+
+func _reset_settings_page() -> void:
+	match _settings_page:
+		0:
+			preferences.volumes.assign([100, 100, 100])
+			if muted:
+				_toggle_sound()
+			preferences.apply_audio(muted)
+		1:
+			_set_fullscreen(false)
+			preferences.frame_limit = 0
+			preferences.vsync = true
+			preferences.apply_display()
+		2:
+			_capture_key = -1
+			preferences.keys.assign(PlayerSettings.DEFAULT_KEYS)
+			_sync_instrument_keys()
+	_save_settings()
+	_redraw_cover()
+
+func _begin_rebind(index: int) -> void:
+	_end_rebind()
+	_capture_key = index
+	_key_buttons[index].text = "等待输入"
+	_key_status.text = "按下新键，或按 Esc 取消。"
+
+func _end_rebind() -> void:
+	if _capture_key < 0:
+		return
+	_key_buttons[_capture_key].text = preferences.key_label(_capture_key)
+	_capture_key = -1
+	_key_status.text = "方向键移动 · 左键出招 · Esc 暂停"
+
+func _accept_rebind(event: InputEventKey) -> void:
+	var key := event.physical_keycode
+	if key == KEY_ESCAPE:
+		_end_rebind()
+	elif key in PlayerSettings.RESERVED_KEYS or event.alt_pressed or event.ctrl_pressed or event.meta_pressed or event.shift_pressed:
+		_key_status.text = "此键有固定用途，请按另一个键。"
+	elif preferences.keys.has(key) and preferences.keys[_capture_key] != key:
+		_key_status.text = "%s 已分配给其他操作，请按另一个键。" % OS.get_keycode_string(key)
+	else:
+		preferences.keys[_capture_key] = key
+		_end_rebind()
+		_sync_instrument_keys()
+		_save_settings()
+
+func _sync_instrument_keys() -> void:
+	for index in range(transfer_keys.size()):
+		transfer_keys[index].text = preferences.key_label(index + 5)
 
 func _update_hud() -> void:
 	var wave_info := model.wave_data()
@@ -810,7 +1113,7 @@ func _update_hud() -> void:
 	lesson_sign.visible = live and (learning or second)
 	if lesson_sign.visible and learning:
 		lesson_heading.text = "%d/%d · %s" % [tutorial.step + 1, Tutorial.STEPS.size(), Tutorial.STEP_TITLES[tutorial.step]]
-		lesson_instruction.text = Tutorial.STEPS[tutorial.step]
+		lesson_instruction.text = _lesson_instruction()
 	elif lesson_sign.visible and second:
 		_update_escort_sign()
 	arena.show_practice_marker = live and learning and tutorial.step == Tutorial.Step.MOVE
@@ -827,6 +1130,20 @@ func _update_hud() -> void:
 		transfer_progress[index].size.x = 71.0 * value
 	feedback_label.text = feedback if model.time < feedback_end else ""
 	hud.queue_redraw()
+
+func _lesson_instruction() -> String:
+	match tutorial.step:
+		Tutorial.Step.MOVE:
+			var movement: Array[String] = []
+			for index in range(4):
+				movement.append(preferences.key_label(index))
+			var keys := "WASD" if movement == ["W", "A", "S", "D"] else "/".join(movement)
+			return "用 %s 或方向键走进台面圆圈。" % keys
+		Tutorial.Step.PIPA:
+			return "按 %s 或点琵琶木牌，让一道音浪穿过两只纸怪。" % preferences.key_label(5)
+		Tutorial.Step.BELLS:
+			return "按 %s 或点编钟木牌，一次敲中左右两只纸怪。" % preferences.key_label(7)
+	return Tutorial.STEPS[tutorial.step]
 
 func _update_escort_sign() -> void:
 	var escort := model.escort
@@ -850,6 +1167,7 @@ func _update_escort_sign() -> void:
 			lesson_instruction.text = "前方有藤索 · 瞄准绳结出招"
 
 func _arena_state_changed() -> void:
+	_record_story_clear()
 	starting_view = model.state
 	if model.state in [Model.State.CHOOSE, Model.State.WON, Model.State.LOST]:
 		_stop_audio()
@@ -866,10 +1184,9 @@ func _process(delta: float) -> void:
 			_drum_resume()
 		last_tick_usec = Time.get_ticks_usec()
 		accumulator += minf(delta, 0.10)
-		var horizontal := int(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT)) - int(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT))
-		var vertical := int(Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN)) - int(Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP))
+		var movement := preferences.movement()
 		while accumulator >= Model.STEP and _live():
-			model.tick(Model.STEP, Vector2(horizontal, vertical))
+			model.tick(Model.STEP, movement)
 			accumulator -= Model.STEP
 		arena.follow_traveler()
 		arena.cursor = arena.aim_point(arena.get_local_mouse_position())
@@ -963,9 +1280,20 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var key: int = event.physical_keycode
+		if showing_settings and _capture_key >= 0:
+			_accept_rebind(event)
+			get_viewport().set_input_as_handled()
+			return
+		if showing_chapters and _chapter_navigation(key):
+			get_viewport().set_input_as_handled()
+			return
 		if key == KEY_ESCAPE:
 			if showing_settings:
+				if is_instance_valid(_fps_choice) and _fps_choice.get_popup().visible:
+					return
 				_toggle_settings()
+			elif showing_chapters:
+				_toggle_chapters()
 			elif confirming_exit:
 				_set_exit_confirmation(false)
 			elif story_intro:
@@ -973,14 +1301,25 @@ func _input(event: InputEvent) -> void:
 			else:
 				_pause()
 			get_viewport().set_input_as_handled()
-		elif not showing_settings and key in [KEY_1, KEY_2, KEY_3]:
-			var index := key - KEY_1
+		elif not showing_settings and preferences.keys.find(key) >= 5:
+			var index := preferences.keys.find(key) - 5
 			if model.state == Model.State.CHOOSE and starting_view == model.state:
 				_select_upgrade(index)
 			else:
 				_equip(index)
-		elif key == KEY_SPACE and _live():
+		elif key == preferences.keys[4] and _live():
 			_attack(model.aim)
+			get_viewport().set_input_as_handled()
+
+func _chapter_navigation(key: int) -> bool:
+	if key in [KEY_LEFT, KEY_RIGHT]:
+		_pick_chapter(0 if key == KEY_LEFT else 1)
+		_chapter_cards[_chapter_pick].grab_focus()
+		return true
+	if key in [KEY_SPACE, KEY_ENTER, KEY_KP_ENTER] and _chapter_cards.has(get_viewport().gui_get_focus_owner()):
+		_start_selected_chapter()
+		return true
+	return false
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _live() and event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:

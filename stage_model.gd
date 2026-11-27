@@ -302,7 +302,8 @@ func _advance_monsters(dt: float) -> void:
 			walk = escort.walk(self, monster)
 		elif monster.stun <= 0.0:
 			walk = monster.position.direction_to(LAMP) * monster.speed
-		monster.position += (monster.velocity + walk) * dt
+		var next_position := monster.position + (monster.velocity + walk) * dt
+		monster.position = escort.threat_motion(monster, next_position) if escort != null else next_position
 		monster.velocity *= exp(-2.95 * dt)
 	for leader in monsters:
 		var speed := leader.velocity.length()
@@ -355,9 +356,9 @@ func tick(dt: float, move := Vector2.ZERO) -> void:
 		return
 	time += dt
 	phase += dt
-	position += move.limit_length() * PLAYER_SPEED * dt
+	var next_position := position + move.limit_length() * PLAYER_SPEED * dt
 	var walkable := FIELD.grow(-12.0)
-	position = escort.walkable(position) if escort != null else position.clamp(walkable.position, walkable.end)
+	position = escort.walkable(next_position, position) if escort != null else next_position.clamp(walkable.position, walkable.end)
 	if state == State.PREPARE:
 		if phase < PREP:
 			return

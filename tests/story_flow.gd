@@ -20,7 +20,8 @@ func _initialize() -> void:
 func _run() -> void:
 	_check_lift_motion()
 	stage = SCENE.instantiate() as Stage
-	stage.settings_path = ""
+	stage.settings_path = "user://story-qa-%d.cfg" % OS.get_process_id()
+	stage.progress_path = "user://progress-qa-%d.cfg" % OS.get_process_id()
 	root.add_child(stage)
 	stage.set_process(false)
 	stage._toggle_sound()
@@ -34,8 +35,7 @@ func _run() -> void:
 		await _checkpoint("menu-parallax-right")
 		backdrop._move_layers(Vector2.ZERO, false, 1.0)
 		backdrop.set_process(true)
-	_click(_button("剧情模式"))
-	_check(stage.story_intro and not stage._live(), "Mouse opens the story playbill")
+	await _check_chapter_menu()
 	_check(not stage.wave_heading.visible and not stage.wave_counter.visible and not stage.score_label.visible
 		and not stage.lesson_sign.visible, "The opening playbill hides combat stats and the practice sign")
 	await _checkpoint("intro")
@@ -43,7 +43,10 @@ func _run() -> void:
 	await process_frame
 	_key(KEY_ENTER)
 	await process_frame
-	_check(stage.story_intro, "Keyboard opens story from the menu")
+	_check(stage.showing_chapters and stage._chapter_cards[0].has_focus(), "Keyboard opens the chapter menu")
+	_key(KEY_ENTER)
+	await process_frame
+	_check(stage.story_intro, "Keyboard opens the first chapter playbill")
 	_key(KEY_ENTER)
 	await _checkpoint("move")
 	var game := stage.model
@@ -119,6 +122,7 @@ func _run() -> void:
 	_ticks(1)
 	_check(stage.model.state == Model.State.LOST and _button("重试实战") != null, "Losing all lamps offers a battle retry")
 	_check(_button("下一关") == null, "A defeat cannot enter the next chapter")
+	_check(not FileAccess.file_exists(stage.progress_path), "A defeat does not save chapter completion")
 	await _checkpoint("failure")
 	_click(_button("重试实战"))
 	_check(stage.tutorial == null and stage.model.lamps == 3 and stage.model.state == Model.State.PREPARE, "Retry skips training and resets lamps")
@@ -128,6 +132,9 @@ func _run() -> void:
 	await _play_battle()
 	_check(stage.model.state == Model.State.WON and stage.model.choices == 1 and stage.cover.visible, "Won both waves, chose once, and opened the result")
 	_check(_button("重玩第一关") != null, "The story result can replay the level")
+	stage._chapter_cleared.clear()
+	stage._load_story_progress()
+	_check(stage._chapter_cleared == [1], "Chapter completion is persisted and does not clear chapter two")
 	await _checkpoint("result")
 	await _play_transition()
 	_check(stage.model.escort != null and stage.model.state == Model.State.PREPARE, "Completing chapter one leads to the escort count-in")
@@ -148,11 +155,47 @@ func _run() -> void:
 	_check(stage.model.state == Model.State.READY and not stage.paused, "Confirmed exit returns to the menu")
 	stage._stop_audio()
 	await create_timer(0.12).timeout
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(stage.progress_path))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(stage.settings_path))
 	stage.queue_free()
 	await process_frame
 	if failures == 0:
 		print("PASS story entrances, five lessons, retries, two waves, chapter transition and return to trial. Audio driver: ", AudioServer.get_driver_name())
 	quit(1 if failures else 0)
+
+func _check_chapter_menu() -> void:
+	_click(_button("剧情模式"))
+	await _checkpoint("chapter-select")
+	_check(stage.showing_chapters and stage._chapter_cards[0].has_focus(), "Story opens chapter selection")
+	_key(KEY_TAB)
+	_check(stage._chapter_cards[1].has_focus() and stage._chapter_pick == 1, "Tab moves to Chapter Two")
+	_click(_button("返回"))
+	await process_frame
+	_check(not stage.showing_chapters and _button("剧情模式").has_focus(), "Back returns focus to Story")
+	_key(KEY_ENTER)
+	await process_frame
+	_key(KEY_ESCAPE)
+	await process_frame
+	_check(not stage.showing_chapters and _button("剧情模式").has_focus(), "Esc returns to the title")
+	_key(KEY_ENTER)
+	await process_frame
+	_key(KEY_LEFT)
+	_key(KEY_RIGHT)
+	_check(stage._chapter_cards[1].has_focus(), "Right selects Chapter Two on a fresh game")
+	_key(KEY_ENTER)
+	_check(stage.model.escort != null and stage.model.escort.traveler.x == 0.0 and stage.model.phase == 0.0
+		and stage.model.state == Model.State.PREPARE and stage.chapter_view == Stage.ChapterView.NONE,
+		"Selecting Chapter Two enters the forest count-in directly")
+	await _checkpoint("chapter-two-direct")
+	_key(KEY_ESCAPE)
+	_click(_button("返回主菜单"))
+	_click(_button("结束本局"))
+	await process_frame
+	_click(_button("剧情模式"))
+	_click(stage._chapter_cards[0])
+	_check(stage.showing_chapters and not stage.story_intro and stage._chapter_pick == 0, "A mouse click selects a card without starting")
+	_click(_button("开始关卡"))
+	_check(stage.story_intro and not stage._live(), "Mouse opens the first chapter playbill from the selector")
 
 func _check_lesson_sign(step: int) -> void:
 	var heading := "%d/%d · %s" % [step + 1, Tutorial.STEPS.size(), Tutorial.STEP_TITLES[step]]

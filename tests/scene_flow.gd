@@ -51,10 +51,30 @@ func _check_scene() -> void:
 	if sound.get_draw_mode() != BaseButton.DRAW_NORMAL:
 		_fail("The clicked button retained the hover state after the pointer left.")
 		return
+	var music := stage.cover_copy.find_child("MusicVolume", true, false) as HSlider
+	var effects := stage.cover_copy.find_child("EffectsVolume", true, false) as HSlider
+	music.value = 40
+	effects.value = 0
+	if not is_equal_approx(AudioServer.get_bus_volume_db(AudioServer.get_bus_index(&"Music")), linear_to_db(0.4)) \
+			or not AudioServer.is_bus_mute(AudioServer.get_bus_index(&"Effects")):
+		_fail("Music and effects must have independent levels.")
+		return
+	effects.value = 65
+	_click(_button(stage.cover_copy.get_child(0), "显示"))
+	await process_frame
+	var picker := stage._fps_choice as OptionButton
+	if picker.item_count != 4 or picker.selected != 0:
+		_fail("The display settings should offer all four caps, starting at unlimited.")
+		return
+	picker.select(2)
+	picker.item_selected.emit(2)
+	_click(stage.cover_copy.find_child("Vsync", true, false) as Button)
+	if Engine.max_fps != 60 or stage.preferences.vsync:
+		_fail("The frame cap and VSync changes must apply immediately.")
+		return
 	if DisplayServer.get_name() != "headless":
 		var window_size := root.size
-		_key(KEY_DOWN)
-		_key(KEY_ENTER)
+		_click(stage.settings_display)
 		await create_timer(0.15).timeout
 		var saved := ConfigFile.new()
 		if root.mode != Window.MODE_FULLSCREEN or stage.settings_display.text != "全屏模式" \
@@ -66,6 +86,29 @@ func _check_scene() -> void:
 		if root.mode != Window.MODE_WINDOWED or root.size != window_size or stage.settings_display.text != "窗口模式":
 			_fail("Returning to windowed mode did not restore the original window size.")
 			return
+	_click(_button(stage.cover_copy.get_child(0), "操作"))
+	await process_frame
+	_click(stage._key_buttons[5])
+	_key(KEY_A)
+	if stage.preferences.keys[5] != KEY_1 or stage._capture_key != 5 or not stage._key_status.text.contains("已分配"):
+		_fail("An occupied key should keep the binding prompt open.")
+		return
+	_key(KEY_ESCAPE)
+	if not stage.showing_settings or stage._capture_key != -1:
+		_fail("Esc should cancel recording a key without closing Settings.")
+		return
+	_click(stage._key_buttons[5])
+	_key(KEY_F)
+	_click(_button(stage.cover_copy.get_child(0), "恢复本页默认"))
+	if stage.preferences.keys[5] != KEY_1 or stage.preferences.volumes[1] != 40 or Engine.max_fps != 60:
+		_fail("Reset must restore only the current settings page.")
+		return
+	await process_frame
+	_click(stage._key_buttons[5])
+	_key(KEY_F)
+	if stage.transfer_keys[0].text != "F":
+		_fail("The instrument plaque should display the new shortcut.")
+		return
 	_key(KEY_ESCAPE)
 	await process_frame
 	if stage.showing_settings or not stage.title_backdrop.track_pointer or not _focus_is("设置"):
@@ -73,8 +116,7 @@ func _check_scene() -> void:
 		return
 	_key(KEY_ENTER)
 	await process_frame
-	_key(KEY_UP)
-	_key(KEY_SPACE)
+	_click(_button(stage.cover_copy.get_child(0), "返回"))
 	await process_frame
 	if stage.showing_settings or not _focus_is("设置"):
 		_fail("The Back button did not return to Settings on the title.")
@@ -90,9 +132,9 @@ func _check_scene() -> void:
 		return
 	stage.model.tick(Model.PREP)
 	stage._arena_state_changed()
-	_click(stage.transfer[0])
+	_key(KEY_F)
 	if stage.model.equipped != 0 or stage.model.notes != 0:
-		_fail("The plaque did not equip the instrument or also fired an attack.")
+		_fail("The rebound key did not equip the instrument or also fired an attack.")
 		return
 	await create_timer(0.10).timeout
 	stage._pause()
@@ -168,6 +210,8 @@ func _check_saved_preferences(config_path: String) -> bool:
 	root.add_child(stage)
 	await create_timer(0.15).timeout
 	var restored: bool = stage.muted and stage.sound_button.text == "声音关" \
+		and stage.preferences.volumes == [100, 40, 65] and Engine.max_fps == 60 \
+		and not stage.preferences.vsync and stage.preferences.keys[5] == KEY_F \
 		and (not native or stage.fullscreen and root.mode == Window.MODE_FULLSCREEN)
 	stage.queue_free()
 	await process_frame

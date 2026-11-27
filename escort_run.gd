@@ -1,5 +1,7 @@
 extends RefCounted
 
+const TownGate = preload("res://town_gate.gd")
+const PLAYER_RADIUS := 14.0
 const FIELD := Rect2(-535, -440, 5565, 880)
 const GATE := 4500.0
 const CHECKPOINT := 2540.0
@@ -9,12 +11,16 @@ const WALK_SPEED := 61.0
 const TRACK := [Vector2(0, 42), Vector2(670, -65), Vector2(1300, 35),
 	Vector2(1650, 6), Vector2(2200, 6), Vector2(2540, -45),
 	Vector2(3200, 59), Vector2(3890, -55), Vector2(GATE, 8)]
+enum Kind { CROW = 3, BADGER = 4, APE = 5 }
+
 const ENCOUNTERS := [
-	[310.0, 3], [990.0, 4], [1430.0, 5], [1490.0, 3], [2040.0, 4],
-	[3060.0, 5], [3140.0, 4], [3900.0, 3], [3960.0, 4],
+	[310.0, Kind.CROW, -1.0], [650.0, Kind.BADGER, -1.0], [990.0, Kind.BADGER, 1.0],
+	[1430.0, Kind.APE, -1.0], [1490.0, Kind.CROW, 1.0], [2040.0, Kind.BADGER, -1.0],
+	[2280.0, Kind.CROW, -1.0], [2780.0, Kind.CROW, -1.0], [3060.0, Kind.APE, 1.0],
+	[3140.0, Kind.BADGER, -1.0], [3275.0, Kind.CROW, -1.0], [3500.0, Kind.BADGER, 1.0],
+	[3755.0, Kind.BADGER, -1.0], [3900.0, Kind.CROW, 1.0], [3960.0, Kind.BADGER, -1.0],
 ]
 
-enum Kind { CROW = 3, BADGER = 4, APE = 5 }
 enum Motion { APPROACH, WARN, ATTACK, FLEE, CHASE }
 
 class Threat:
@@ -61,15 +67,24 @@ static func trail_y(x: float) -> float:
 			return lerpf(a.y, b.y, smoothstep(a.x, b.x, x))
 	return TRACK[-1].y
 
-func walkable(point: Vector2) -> Vector2:
+static func gate_origin() -> Vector2:
+	return Vector2(GATE, trail_y(GATE))
+
+func walkable(point: Vector2, previous := Vector2.INF) -> Vector2:
 	point.x = clampf(point.x, maxf(-210.0, traveler.x - 395.0), minf(GATE + 210.0, traveler.x + 490.0))
 	var width := 56.0 if point.x > BRIDGE_START + 8.0 and point.x < BRIDGE_END - 8.0 else 220.0
 	point.y = clampf(point.y, trail_y(point.x) - width, trail_y(point.x) + width)
-	return point
+	return point if previous == Vector2.INF else TownGate.slide(previous, point, gate_origin(), PLAYER_RADIUS)
+
+func threat_motion(unit, target: Vector2) -> Vector2:
+	if unit.kind == Kind.CROW:
+		return target
+	return TownGate.slide(unit.position, target, gate_origin(), unit.radius)
 
 func step(game, dt: float) -> void:
 	while _next < ENCOUNTERS.size() and traveler.x >= ENCOUNTERS[_next][0]:
-		_arrive(game, int(ENCOUNTERS[_next][1]), -1.0 if _next % 2 == 0 else 1.0)
+		var encounter: Array = ENCOUNTERS[_next]
+		_arrive(game, encounter[1], encounter[2])
 		_next += 1
 	var next_x := minf(GATE, traveler.x + WALK_SPEED * dt)
 	var next_step := Vector2(next_x, trail_y(next_x))

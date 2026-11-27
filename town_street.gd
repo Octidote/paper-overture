@@ -1,0 +1,295 @@
+extends SubViewport
+
+const Escort = preload("res://escort_run.gd")
+const Gate = preload("res://town_gate.gd")
+const ForestProjection = preload("res://forest_projection.gd")
+const MATERIAL = preload("res://town_material.gdshader")
+const GRAIN = preload("res://assets/escort-terrain.png")
+const SIGN_FONT = preload("res://assets/title.woff2")
+const FRAME := Vector2i(1250, 780)
+const GATE_LAYER := 2
+
+var footprints: Array[PackedVector2Array] = []
+var _camera := Camera3D.new()
+var _foreground := SubViewport.new()
+var _foreground_camera := Camera3D.new()
+var _view_center := Vector2.INF
+var _unit_box := BoxMesh.new()
+var _box_builders: Dictionary[Material, SurfaceTool] = {}
+var _gate_mesh := false
+var _wood: Material
+var _shadowed_wood: Material
+var _roof_tile: Material
+var _stone: Material
+var _plaster: Material
+var _door: Material
+var _light: Material
+var _brass: Material
+
+static func origin() -> Vector2:
+	return Escort.gate_origin()
+
+static func behind_gate(foot: Vector2) -> bool:
+	return Gate.local_point(foot, origin()).y < 0.0
+
+func gate_texture() -> ViewportTexture:
+	return _foreground.get_texture()
+
+func _ready() -> void:
+	size = FRAME
+	transparent_bg = true
+	own_world_3d = true
+	gui_disable_input = true
+	render_target_update_mode = UPDATE_DISABLED
+	msaa_3d = MSAA_2X
+	_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	_camera.keep_aspect = Camera3D.KEEP_HEIGHT
+	_camera.size = FRAME.y
+	_camera.far = 3000.0
+	add_child(_camera)
+	_camera.make_current()
+	_foreground.size = FRAME
+	_foreground.transparent_bg = true
+	_foreground.gui_disable_input = true
+	_foreground.msaa_3d = msaa_3d
+	_foreground.render_target_update_mode = UPDATE_DISABLED
+	add_child(_foreground)
+	_foreground.world_3d = find_world_3d()
+	_foreground_camera.projection = _camera.projection
+	_foreground_camera.keep_aspect = _camera.keep_aspect
+	_foreground_camera.size = _camera.size
+	_foreground_camera.far = _camera.far
+	_foreground_camera.cull_mask = GATE_LAYER
+	_foreground.add_child(_foreground_camera)
+	_foreground_camera.make_current()
+	_wood = _paper_material(Color("#854d39"), 1)
+	_shadowed_wood = _paper_material(Color("#483b30"), 1)
+	_roof_tile = _paper_material(Color("#50534a"), 2)
+	_stone = _paper_material(Color("#80785d"), 3)
+	_plaster = _paper_material(Color("#ad8e63"), 0)
+	_door = _paper_material(Color("#393328"), 1)
+	_light = _paper_material(Color("#d0944a"), 4)
+	_brass = _paper_material(Color("#bd985f"), 1)
+	_build()
+	_flush_boxes()
+
+func _flush_boxes() -> void:
+	var solids := _group(Vector2.ZERO, 0.0)
+	for material in _box_builders:
+		_mesh(solids, _box_builders[material].commit(), material)
+	_box_builders.clear()
+
+func follow(view: ForestProjection) -> void:
+	var center := view.to_world(Vector2(FRAME) * 0.5) - origin()
+	if center.is_equal_approx(_view_center):
+		return
+	_view_center = center
+	var target := Vector3(center.x, 0.0, center.y)
+	var rise := ForestProjection.STRETCH.y
+	_camera.position = target + Vector3(0.0, rise, sqrt(1.0 - rise * rise)) * 1300.0
+	_camera.look_at(target)
+	_foreground_camera.transform = _camera.transform
+	_foreground.render_target_update_mode = UPDATE_ONCE
+	render_target_update_mode = UPDATE_ONCE
+
+func _paper_material(tone: Color, pattern: int) -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader = MATERIAL
+	material.set_shader_parameter("paper_color", tone)
+	material.set_shader_parameter("surface", pattern)
+	material.set_shader_parameter("grain", GRAIN)
+	return material
+
+func _build() -> void:
+	var gate := _group(Vector2.ZERO, Gate.YAW)
+	_gate_mesh = true
+	for side: float in [-1.0, 1.0]:
+		var pillar := Vector2(side * Gate.PILLAR_X, Gate.PILLAR.get_center().y)
+		_base(gate, pillar, Gate.PILLAR.size, 12.0)
+		_box(gate, Vector3(pillar.x, 82, pillar.y), Vector3(22, 142, 24), _wood)
+		_box(gate, Vector3(pillar.x, 148, pillar.y), Vector3(34, 13, 35), _shadowed_wood)
+		_box(gate, Vector3(pillar.x, 157, pillar.y), Vector3(43, 8, 44), _wood)
+		_hanging_lamp(gate, Vector3(pillar.x * 0.81, 112, 25))
+	_box(gate, Vector3(0, 145, 0), Vector3(227, 14, 44), _wood)
+	_box(gate, Vector3(0, 162, 0), Vector3(219, 20, 53), _shadowed_wood)
+	_box(gate, Vector3(0, 160, 29), Vector3(109, 22, 5), _brass)
+	_box(gate, Vector3(0, 160, 32), Vector3(102, 15, 4), _wood)
+	_roof(gate, 260.0, 83.0, 176.0, 35.0)
+	for side: float in [-1.0, 1.0]:
+		var wing := side * Gate.WING_X
+		_base(gate, Vector2(wing, 0), Gate.WING.size, 11.0)
+		_box(gate, Vector3(wing, 31, 0), Vector3(171, 45, 34), _plaster)
+		_roof(gate, 177, 49, 55, 13, wing)
+		_box(gate, Vector3(side * Gate.END_X, 36, 0), Vector3(Gate.END_POST.size.x, 65, Gate.END_POST.size.y), _stone)
+	_flush_boxes()
+	_gate_mesh = false
+	_base(gate, Vector2(0, 25), Vector2(158, 11), 2.0)
+
+	_house(Vector2(232, -114), 149.0, 96.0, 75.0, 0.0, true)
+	_house(Vector2(382, -132), 133.0, 99.0, 61.0, 0.0, false)
+	_house(Vector2(505, -125), 111.0, 79.0, 55.0, 0.0, false)
+	_house(Vector2(656, -205), 136.0, 79.0, 67.0, -0.12, false)
+	_house(Vector2(760, -205), 94.0, 67.0, 51.0, 0.0, false)
+	_house(Vector2(361, 255), 183.0, 103.0, 123.0, PI + 0.26, true)
+	_house(Vector2(529, 247), 143.0, 88.0, 66.0, PI, false)
+	_house(Vector2(654, 249), 107.0, 79.0, 55.0, PI, false)
+
+func _group(at: Vector2, yaw: float) -> Node3D:
+	var group := Node3D.new()
+	add_child(group)
+	group.position = Vector3(at.x, 0, at.y)
+	group.rotation.y = yaw
+	return group
+
+func _mesh(parent: Node3D, mesh: Mesh, material: Material, at := Vector3.ZERO) -> MeshInstance3D:
+	var piece := MeshInstance3D.new()
+	piece.mesh = mesh
+	piece.material_override = material
+	piece.layers = GATE_LAYER if _gate_mesh else 1
+	piece.position = at
+	parent.add_child(piece)
+	return piece
+
+func _box(parent: Node3D, at: Vector3, dimensions: Vector3, material: Material) -> void:
+	# Batch frames, walls and steps by surface instead of rendering each timber separately.
+	if not _box_builders.has(material):
+		var builder := SurfaceTool.new()
+		builder.begin(Mesh.PRIMITIVE_TRIANGLES)
+		_box_builders[material] = builder
+	var placement := parent.global_transform * Transform3D(Basis.from_scale(dimensions), at)
+	_box_builders[material].append_from(_unit_box, 0, placement)
+
+func _base(parent: Node3D, at: Vector2, dimensions: Vector2, height: float) -> void:
+	_box(parent, Vector3(at.x, height * 0.5, at.y), Vector3(dimensions.x, height, dimensions.y), _stone)
+	var footprint := PackedVector2Array()
+	for corner: Vector2 in [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]:
+		var point := at + dimensions * corner * 0.5
+		var world := parent.transform * Vector3(point.x, 0, point.y)
+		footprint.append(Vector2(world.x, world.z) + origin())
+	footprints.append(footprint)
+
+func _house(at: Vector2, width: float, depth: float, wall_height: float, yaw: float, shop: bool) -> void:
+	var house := _group(at, yaw)
+	var front := depth * 0.5
+	_base(house, Vector2.ZERO, Vector2(width + 11, depth + 10), 10.0)
+	_base(house, Vector2(0, front + 11), Vector2(61, 20), 5.0)
+	_box(house, Vector3(0, wall_height * 0.5 + 5, 0), Vector3(width, wall_height - 10, depth), _plaster)
+	for side: float in [-1.0, 1.0]:
+		for face: float in [-1.0, 1.0]:
+			_box(house, Vector3(side * (width * 0.5 - 3.5), wall_height * 0.5 + 5, face * (front - 3)),
+				Vector3(8, wall_height - 10, 8), _wood)
+		_window(house, side * width * 0.29, 32, front + 1.5, 24, 27, 0.0)
+		_window(house, side * width * 0.25, 34, front + 1.5, 23, 23, PI)
+		_window(house, side * depth * 0.22, 34, width * 0.5 + 1.5, 19, 22, PI / 2.0)
+	_box(house, Vector3(0, 33, front + 1.1), Vector3(32, 48, 3), _door)
+	_box(house, Vector3(0, 54, front + 2.8), Vector3(41, 7, 5), _wood)
+	for side: float in [-1.0, 1.0]:
+		_box(house, Vector3(side * 17, 34, front + 3), Vector3(5, 48, 5), _wood)
+	_box(house, Vector3(0, 13, front + 4), Vector3(width + 3, 4, 5), _shadowed_wood)
+	_box(house, Vector3(0, wall_height - 4, 0), Vector3(width + 7, 9, depth + 8), _shadowed_wood)
+	if wall_height > 100.0:
+		_box(house, Vector3(0, 68, 0), Vector3(width + 10, 7, depth + 8), _wood)
+		for offset: float in [-0.29, 0.0, 0.29]:
+			_window(house, width * offset, 94, front + 2, 30, 25, 0.0)
+			_window(house, width * offset, 93, front + 2, 29, 23, PI)
+		_roof(house, width + 20, 41.0, 69.0, 13.0, 0.0, -front - 9.0)
+	if shop:
+		_hanging_lamp(house, Vector3(-37, 49, front + 6))
+		_hanging_lamp(house, Vector3(37, 49, front + 6))
+		var sign_at := Vector3(0, 65, front + 13) if wall_height < 100 else Vector3(0, 73, -front - 23)
+		var sign_yaw := 0.0 if wall_height < 100 else PI
+		_sign(house, sign_at, "茶" if wall_height < 100 else "客棧", sign_yaw)
+		if wall_height < 100:
+			_roof(house, 99.0, 30.0, 58.0, 9.0, 0.0, front + 8)
+	var rise := 32.0 if wall_height > 100 else 26.0
+	_gables(house, width, depth, wall_height, rise)
+	_roof(house, width + 25.0, depth + 30.0, wall_height, rise)
+
+func _window(parent: Node3D, across: float, height: float, forward: float, width: float, tall: float, yaw: float) -> void:
+	var face := Node3D.new()
+	parent.add_child(face)
+	face.position = Vector3(across, height, forward).rotated(Vector3.UP, yaw)
+	face.rotation.y = yaw
+	_box(face, Vector3.ZERO, Vector3(width + 6, tall + 6, 5), _shadowed_wood)
+	_box(face, Vector3(0, 0, 2.7), Vector3(width, tall, 2.0), _light)
+	for bar: float in [-0.25, 0.0, 0.25]:
+		_box(face, Vector3(width * bar, 0, 4), Vector3(1.8, tall, 1.5), _wood)
+	_box(face, Vector3(0, tall * 0.24, 4), Vector3(width, 2.3, 1.5), _wood)
+
+func _hanging_lamp(parent: Node3D, at: Vector3) -> void:
+	var mesh := CylinderMesh.new()
+	mesh.height = 14.0
+	mesh.top_radius = 5.0
+	mesh.bottom_radius = 4.4
+	mesh.radial_segments = 8
+	_mesh(parent, mesh, _light, at)
+	_box(parent, at + Vector3(0, 9, 0), Vector3(3, 7, 3), _shadowed_wood)
+
+func _sign(parent: Node3D, at: Vector3, caption: String, yaw: float) -> void:
+	_box(parent, at, Vector3(35, 15, 5), _shadowed_wood)
+	var label := Label3D.new()
+	label.font = SIGN_FONT
+	label.font_size = 36
+	label.pixel_size = 0.32
+	label.outline_size = 0
+	label.modulate = Color("#d0a771")
+	label.position = at + Vector3(0, 0, 3.1).rotated(Vector3.UP, yaw)
+	label.rotation.y = yaw
+	parent.add_child(label)
+
+func _roof(parent: Node3D, width: float, depth: float, eaves: float, rise: float, x := 0.0, z := 0.0) -> void:
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var cuts := [-1.0, -0.78, -0.45, -0.17, 0.0, 0.17, 0.45, 0.78, 1.0]
+	var ends := [-1.0, -0.79, 0.79, 1.0]
+	for row in range(cuts.size() - 1):
+		for column in range(ends.size() - 1):
+			var a := _roof_point(ends[column], cuts[row], width, depth, rise)
+			var b := _roof_point(ends[column + 1], cuts[row], width, depth, rise)
+			var c := _roof_point(ends[column + 1], cuts[row + 1], width, depth, rise)
+			var d := _roof_point(ends[column], cuts[row + 1], width, depth, rise)
+			_quad(tool, [a, b, c, d], (d - a).cross(b - a).normalized())
+	_mesh(parent, tool.commit(), _roof_tile, Vector3(x, eaves, z))
+	var trim := SurfaceTool.new()
+	trim.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var thickness := Vector3(0, -4, 0)
+	for side: float in [-1.0, 1.0]:
+		for column in range(ends.size() - 1):
+			var a := _roof_point(ends[column], side, width, depth, rise)
+			var b := _roof_point(ends[column + 1], side, width, depth, rise)
+			_quad(trim, [a, b, b + thickness, a + thickness], Vector3(0, 0, side))
+		for row in range(cuts.size() - 1):
+			var a := _roof_point(side, cuts[row], width, depth, rise)
+			var b := _roof_point(side, cuts[row + 1], width, depth, rise)
+			_quad(trim, [a, b, b + thickness, a + thickness], Vector3(side, 0, 0))
+		var tip := Vector3(x + side * (width * 0.5 - 2), eaves + rise + 5, z)
+		_box(parent, tip, Vector3(7, 11, 7), _roof_tile)
+	_mesh(parent, trim.commit(), _shadowed_wood, Vector3(x, eaves, z))
+	_box(parent, Vector3(x, eaves + rise + 1, z), Vector3(width - 5, 6, 8), _roof_tile)
+
+func _gables(parent: Node3D, width: float, depth: float, eaves: float, rise: float) -> void:
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for side: float in [-1.0, 1.0]:
+		var x := side * width * 0.5
+		for index in range(6):
+			var z0 := depth * (float(index) / 6.0 - 0.5)
+			var z1 := z0 + depth / 6.0
+			var y0 := rise * (1.0 - pow(absf(z0) / (depth * 0.5 + 15.0), 0.72))
+			var y1 := rise * (1.0 - pow(absf(z1) / (depth * 0.5 + 15.0), 0.72))
+			_quad(tool, [Vector3(x, eaves + y0, z0), Vector3(x, eaves + y1, z1),
+				Vector3(x, eaves - 0.5, z1), Vector3(x, eaves - 0.5, z0)], Vector3(side, 0, 0))
+	_mesh(parent, tool.commit(), _wood)
+
+func _roof_point(x: float, z: float, width: float, depth: float, rise: float) -> Vector3:
+	var slant := clampf(absf(z), 0.0, 1.0)
+	var height := rise * (1.0 - pow(slant, 0.72))
+	height += 16.0 * pow(absf(x), 8.0) * pow(slant, 2.5)
+	return Vector3(x * width * 0.5, height, z * depth * 0.5)
+
+func _quad(tool: SurfaceTool, points: Array[Vector3], normal: Vector3) -> void:
+	for index in [0, 1, 2, 0, 2, 3]:
+		var point := points[index]
+		tool.set_normal(normal)
+		tool.set_uv(Vector2(point.x / 9.0, point.z / 8.0))
+		tool.add_vertex(point)
