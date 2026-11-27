@@ -5,6 +5,7 @@ const Arena = preload("res://arena.gd")
 const Glyph = preload("res://instrument_glyph.gd")
 const TitleBackdrop = preload("res://title_backdrop.gd")
 const ImpactAudio = preload("res://impact_audio.gd")
+const Tutorial = preload("res://tutorial.gd")
 const CHEST_UI = preload("res://assets/chest-interface.png")
 const OPERA_UI = preload("res://assets/opera-ui.png")
 const BEAM_ART := Rect2(19, 136, 1547, 158)
@@ -26,6 +27,9 @@ const INK := Color("#3b2a21")
 const VERMILION := Color("#862f25")
 const FOLD := Color("#ab8055a6")
 const PLAYBILL_TONE := Color(0.95, 0.94, 0.93)
+const STORY_TITLE := "第一关 · 戏箱初开"
+
+enum Mode { TRIAL, STORY }
 
 var model := Model.new()
 var arena := Arena.new()
@@ -60,6 +64,10 @@ var impact_audio := ImpactAudio.new()
 var muted := false
 var paused := false
 var showing_guide := false
+var confirming_exit := false
+var story_intro := false
+var mode := Mode.TRIAL
+var tutorial: Tutorial
 var accumulator := 0.0
 var last_tick_usec := 0
 var feedback := ""
@@ -277,19 +285,71 @@ func _reset_clock() -> void:
 	last_tick_usec = Time.get_ticks_usec()
 
 func _new_round() -> void:
+	_reset_run()
+	mode = Mode.TRIAL
+	model.begin()
+	_begin_run()
+
+func _reset_run() -> void:
+	_stop_audio()
 	model = Model.new()
 	arena.model = model
 	arena.clear_effects()
 	arena.attack_pose = null
+	arena.show_cursor = false
 	feedback = ""
 	last_lamp_audio = -1.0
 	paused = false
 	showing_guide = false
-	_stop_audio()
-	model.begin()
+	confirming_exit = false
+	story_intro = false
+	tutorial = null
+
+func _begin_run() -> void:
 	starting_view = model.state
 	_reset_clock()
-	_drum_resume()
+	meter_time = model.phase
+	arena.beat_clock = meter_time
+	rail_phase = fposmod(meter_time / Model.BEAT + 0.5, 1.0)
+	if _live():
+		_drum_resume()
+	_redraw_cover()
+	_update_hud()
+	arena.acting = _live()
+	arena.queue_redraw()
+
+func _open_story() -> void:
+	_reset_run()
+	mode = Mode.STORY
+	story_intro = true
+	_begin_run()
+
+func _start_tutorial() -> void:
+	story_intro = false
+	tutorial = Tutorial.new()
+	tutorial.begin(model)
+	_begin_run()
+
+func _start_story_battle() -> void:
+	_reset_run()
+	mode = Mode.STORY
+	model.start_battle(Tutorial.battle_waves())
+	_begin_run()
+
+func _return_menu() -> void:
+	_reset_run()
+	_begin_run()
+
+func _retry_result() -> void:
+	if mode == Mode.TRIAL:
+		_new_round()
+	elif model.state == Model.State.LOST:
+		_start_story_battle()
+	else:
+		_open_story()
+
+func _set_exit_confirmation(value: bool) -> void:
+	confirming_exit = value
 	_redraw_cover()
 
 func _select_upgrade(index: int) -> void:
@@ -339,7 +399,7 @@ func _redraw_cover(focus_guide := false) -> void:
 	for child in cover_copy.get_children():
 		cover_copy.remove_child(child)
 		child.queue_free()
-	var main_menu := model.state == Model.State.READY
+	var main_menu := model.state == Model.State.READY and not story_intro
 	title_backdrop.visible = main_menu
 	title_backdrop.track_pointer = main_menu and not showing_guide
 	cover_copy.position = Vector2.ZERO if main_menu else (SIZE - STAGE_SIZE) * 0.5
@@ -350,6 +410,10 @@ func _redraw_cover(focus_guide := false) -> void:
 		if not showing_guide:
 			_title_cover(focus_guide)
 			return
+	if story_intro:
+		cover.show()
+		_story_intro_cover()
+		return
 	if showing_guide:
 		cover.show()
 		_guide_cover()
@@ -364,11 +428,30 @@ func _redraw_cover(focus_guide := false) -> void:
 		_:
 			cover.visible = paused
 			if paused:
-				_label(cover_copy, "歇一拍", Rect2(268, 130, 424, 83), 54, PAPER, true, true)
-				_label(cover_copy, "WASD 走位　·　左键出招　·　1–3 切换乐器", Rect2(240, 221, 480, 31), 16, DIM, true)
-				_menu_button(cover_copy, "继续", Rect2(391, 281, 178, 50), _pause, true, false)
-				_button(cover_copy, "玩法说明", Rect2(360, 348, 120, 38), _toggle_guide)
-				menu_sound = _button(cover_copy, "声音关" if muted else "声音开", Rect2(480, 348, 120, 38), _toggle_sound)
+				_pause_cover()
+
+func _story_intro_cover() -> void:
+	_paper_sheet(cover_copy, Rect2(136, 104, 688, 344))
+	_fold_corner(cover_copy, Vector2(820, 108), 23.0, FOLD)
+	_label(cover_copy, STORY_TITLE, Rect2(156, 137, 648, 74), 40, INK, true, true)
+	_label(cover_copy, "今晚开箱试演，纸妖从折页里钻了出来。\n用乐器把它们赶出台，守住台心三盏灯。", Rect2(170, 226, 620, 87), 23, INK, true)
+	var start := _menu_button(cover_copy, "开始练习", Rect2(381, 343, 198, 53), _start_tutorial, true)
+	_focus_menu_button.call_deferred(start)
+
+func _pause_cover() -> void:
+	_label(cover_copy, "结束本局？" if confirming_exit else "已暂停", Rect2(268, 130, 424, 83), 48, PAPER, true, true)
+	if confirming_exit:
+		var cancel := _menu_button(cover_copy, "取消", Rect2(278, 268, 186, 50), _set_exit_confirmation.bind(false), true)
+		_menu_button(cover_copy, "结束本局", Rect2(496, 268, 186, 50), _return_menu)
+		_focus_menu_button.call_deferred(cancel)
+		return
+	var resume := _menu_button(cover_copy, "继续", Rect2(384, 235, 192, 50), _pause, true)
+	_menu_button(cover_copy, "返回主菜单", Rect2(384, 297, 192, 48), _set_exit_confirmation.bind(true))
+	var guide := _button(cover_copy, "玩法说明", Rect2(350, 363, 125, 38), _toggle_guide)
+	guide.focus_mode = Control.FOCUS_ALL
+	menu_sound = _button(cover_copy, "声音关" if muted else "声音开", Rect2(490, 363, 125, 38), _toggle_sound)
+	menu_sound.focus_mode = Control.FOCUS_ALL
+	_focus_menu_button.call_deferred(resume)
 
 func _menu_button(parent: Control, value: String, area: Rect2, callback: Callable, primary := false, keyboard_focus := true) -> Button:
 	var node := _button(parent, value, area, callback)
@@ -394,10 +477,11 @@ func _title_cover(focus_guide: bool) -> void:
 	title.add_theme_color_override("font_shadow_color", Color("#09130ed7"))
 	title.add_theme_constant_override("shadow_offset_y", 5)
 	_label(cover_copy, "踩准鼓点，把纸怪推出戏台。\n用琵琶、唢呐和编钟守住三盏灯。", Rect2(81, 362, 495, 78), 21, Color("#dfd2b9"))
-	var start := _menu_button(cover_copy, "开始游戏", Rect2(81, 467, 246, 50), _new_round, true)
-	var guide := _menu_button(cover_copy, "玩法说明", Rect2(81, 528, 246, 50), _toggle_guide)
-	menu_sound = _menu_button(cover_copy, "声音关" if muted else "声音开", Rect2(81, 589, 246, 50), _toggle_sound)
-	var actions: Array[Button] = [start, guide, menu_sound]
+	var start := _menu_button(cover_copy, "剧情模式", Rect2(81, 460, 246, 48), _open_story, true)
+	var trial := _menu_button(cover_copy, "守台试炼", Rect2(81, 515, 246, 48), _new_round)
+	var guide := _menu_button(cover_copy, "玩法说明", Rect2(81, 570, 246, 48), _toggle_guide)
+	menu_sound = _menu_button(cover_copy, "声音关" if muted else "声音开", Rect2(81, 625, 246, 48), _toggle_sound)
+	var actions: Array[Button] = [start, trial, guide, menu_sound]
 	for index in range(actions.size()):
 		var previous := actions[posmod(index - 1, actions.size())].get_path()
 		var next := actions[(index + 1) % actions.size()].get_path()
@@ -407,18 +491,20 @@ func _title_cover(focus_guide: bool) -> void:
 		actions[index].focus_neighbor_bottom = next
 	var first_focus := guide if focus_guide else start
 	_focus_menu_button.call_deferred(first_focus)
-	_label(cover_copy, "WASD  走位       左键  出招       1–3  切换乐器", Rect2(81, 699, 388, 32), 13, DIM)
 
-func _focus_menu_button(button: Button) -> void:
-	if is_instance_valid(button) and button.is_visible_in_tree():
+func _focus_menu_button(button: Variant) -> void:
+	if is_instance_valid(button) and button is Button and button.is_visible_in_tree():
 		button.grab_focus()
 
 func _result_cover() -> void:
 	var won := model.state == Model.State.WON
+	var story := mode == Mode.STORY
 	var accent := VERMILION if won else Color("#6c402d")
 	_paper_sheet(cover_copy, Rect2(134, 85, 692, 378))
 	_fold_corner(cover_copy, Vector2(822, 89), 23.0, FOLD)
-	_label(cover_copy, "此曲退百妖" if won else "灯火已尽", Rect2(155, 116, 650, 90), 50, INK, true, true)
+	_label(cover_copy, "守台成功" if won else "灯火全灭", Rect2(155, 107, 650, 79), 46, INK, true, true)
+	if story and won:
+		_label(cover_copy, "纸妖退回戏箱，这一场守住了。", Rect2(160, 177, 640, 29), 19, INK, true)
 	_rect(cover_copy, Rect2(197, 211, 566, 1.0), Color("#97513971"))
 	var rate := roundi(100.0 * model.clean_notes / maxi(1, model.notes))
 	var stats := [["灯火", "%d/3" % model.lamps], ["踩拍率", "%d%%" % rate], ["合奏", str(model.ensembles)], ["最大连撞", str(model.best_chain)]]
@@ -426,7 +512,10 @@ func _result_cover() -> void:
 		var area := Rect2(166 + index * 160, 229, 148, 100)
 		_label(cover_copy, stats[index][1], Rect2(area.position + Vector2(0, 10), Vector2(148, 52)), 30, accent, true, true)
 		_label(cover_copy, stats[index][0], Rect2(area.position + Vector2(0, 65), Vector2(148, 24)), 15, INK, true, true)
-	_menu_button(cover_copy, "再来一局", Rect2(384, 359, 192, 53), _new_round, true, false)
+	var retry_text := ("重玩第一关" if won else "重试实战") if story else "再来一局"
+	var retry := _menu_button(cover_copy, retry_text, Rect2(279, 359, 192, 51), _retry_result, true)
+	_menu_button(cover_copy, "返回主菜单", Rect2(489, 359, 192, 51), _return_menu)
+	_focus_menu_button.call_deferred(retry)
 
 func _fold_corner(parent: Control, top_right: Vector2, width: float, tint: Color) -> void:
 	var fold := Polygon2D.new()
@@ -465,32 +554,24 @@ func _guide_cover() -> void:
 	cover_copy.add_child(body)
 	_paper_sheet(body, Rect2(100, 37, 760, 484))
 	_fold_corner(body, Vector2(856, 41), 24.0, FOLD)
-	_label(body, "玩法与制作说明", Rect2(100, 54, 760, 68), 37, INK, true, true)
+	_label(body, "玩法说明", Rect2(100, 54, 760, 68), 37, INK, true, true)
 	_rect(body, Rect2(147, 121, 666, 1.0), Color("#97513971"))
-	var text := "WASD 走位，鼠标左键出招，1–3 或点击木牌切乐器。\n朝外推纸怪，并用连撞把它们送下戏台。\n箱盖铜珠亮起时出招更强，连续三次踩准触发合奏。\n前四波清场后按 1–3 或点击折页选强化。守住灯火，清完五波。"
-	_label(body, text, Rect2(121, 137, 718, 126), 18, INK, true)
-	_label(body, "Codex 辅助开发、音色合成与关卡测试，ImageGen 生成戏箱、戏单、剪纸纹样与主菜单插画。\n角色、纸怪与音浪由程序绘制，演奏音色为原创合成。", Rect2(114, 278, 732, 62), 14, INK, true)
-	var sources := [
-		["浦东派琵琶", "https://www.ihchina.cn/project_details/12689/"],
-		["于都唢呐", "https://www.ihchina.cn/project_details/12511/"],
-		["曾侯乙编钟", "https://www.hbww.org.cn/zgzb/p/4695.html"],
-	]
-	for index in range(sources.size()):
-		var source: Array = sources[index]
-		_button(body, source[0], Rect2(201 + index * 187, 348, 173, 38), OS.shell_open.bind(source[1]), true)
-	var main_menu := model.state == Model.State.READY
-	var back := _menu_button(body, "返回", Rect2(402, 423, 156, 48), _toggle_guide, true, main_menu)
-	if main_menu:
-		_focus_menu_button.call_deferred(back)
+	var text := "用 WASD 或方向键移动，鼠标左键出招。\n按 1–3 或点击木牌切换乐器，按 Esc 暂停。\n铜珠亮起时出招更强，连续三次踩准触发合奏。\n把纸怪往台沿推，守住台心灯火。\n清场后若还有下一波，按 1–3 或点击折页选强化。"
+	_label(body, text, Rect2(121, 140, 718, 210), 21, INK, true)
+	var back := _menu_button(body, "返回", Rect2(402, 398, 156, 48), _toggle_guide, true)
+	_focus_menu_button.call_deferred(back)
 
 func _update_hud() -> void:
 	var wave_info := model.wave_data()
-	wave_heading.text = wave_info.title
-	wave_counter.text = "%d/%d" % [model.wave + 1, Model.RULES.waves.size()]
+	wave_heading.text = STORY_TITLE if tutorial != null else wave_info.title
+	wave_counter.text = "%d/%d" % [tutorial.step + 1, Tutorial.STEPS.size()] if tutorial != null else "%d/%d" % [model.wave + 1, model.wave_count()]
 	lamp_label.text = "灯火  %d/3%s" % [model.lamps, "  ·  护灯" if model.shield else ""]
 	score_label.text = "分数  %04d" % model.score
-	hints.text = wave_info.hint
-	hints.visible = _live() and model.state == Model.State.PREPARE
+	lamp_label.visible = tutorial == null
+	score_label.visible = tutorial == null
+	hints.text = Tutorial.STEPS[tutorial.step] if tutorial != null else wave_info.hint
+	hints.visible = _live() and (tutorial != null or model.state == Model.State.PREPARE) and not hints.text.is_empty()
+	arena.show_practice_marker = tutorial != null and tutorial.step == Tutorial.Step.MOVE and _live()
 	for index in range(transfer.size()):
 		var card := transfer[index]
 		var selected := model.equipped == index
@@ -538,6 +619,8 @@ func _process(delta: float) -> void:
 				events = model.events
 			impact_audio.play_frame(events, landing, delta)
 	if was_live:
+		if tutorial != null:
+			tutorial.observe(model)
 		for event in model.events:
 			arena.push_event(event)
 			if not muted:
@@ -547,6 +630,12 @@ func _process(delta: float) -> void:
 					last_lamp_audio = model.time
 					lamp_audio.play()
 		model.events.clear()
+		if tutorial != null:
+			var previous_step := tutorial.step
+			if tutorial.update(model):
+				_start_story_battle()
+			elif tutorial.step != previous_step:
+				feedback = ""
 	if model.state != starting_view and (not ending_wave or not arena.has_falling()):
 		_arena_state_changed()
 	arena.acting = _live()
@@ -575,6 +664,10 @@ func _input(event: InputEvent) -> void:
 		if key == KEY_ESCAPE:
 			if showing_guide:
 				_toggle_guide()
+			elif confirming_exit:
+				_set_exit_confirmation(false)
+			elif story_intro:
+				_return_menu()
 			else:
 				_pause()
 			get_viewport().set_input_as_handled()
@@ -586,11 +679,6 @@ func _input(event: InputEvent) -> void:
 				_equip(index)
 		elif not showing_guide and key == KEY_SPACE and _live():
 			_attack(model.aim)
-		elif not showing_guide and key == KEY_ENTER:
-			if paused:
-				_pause()
-			elif starting_view == model.state and model.state in [Model.State.WON, Model.State.LOST]:
-				_new_round()
 
 func _unhandled_input(event: InputEvent) -> void:
 	if _live() and event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:

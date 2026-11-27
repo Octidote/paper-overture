@@ -29,6 +29,7 @@ class Chain:
 	var transfer := 0.84
 
 class Shot:
+	var id := 0
 	var instrument := 0
 	var origin := Vector2.ZERO
 	var direction := Vector2.RIGHT
@@ -71,9 +72,12 @@ var last_good_beat := -1
 var monsters: Array[Monster] = []
 var shots: Array[Shot] = []
 var events: Array[Dictionary] = []
+var practicing := false
+var _waves: Array[Resource] = RULES.waves
 var _echoes: Array[Dictionary] = []
 var _spawn_index := 0
 var _next_id := 0
+var _next_shot_id := 0
 
 static func beat_near(value: float) -> bool:
 	return absf(value - roundf(value / BEAT) * BEAT) <= WINDOW + 0.000001
@@ -85,15 +89,29 @@ func begin(count_in := true) -> void:
 	last_good_beat = -1
 	state = State.PREPARE if count_in else State.FIGHT
 
+func start_practice() -> void:
+	practicing = true
+	lamps = 0
+	begin(false)
+
+func start_battle(waves: Array[Resource]) -> void:
+	_waves = waves
+	practicing = false
+	lamps = 3
+	begin()
+
+func wave_count() -> int:
+	return _waves.size()
+
 func instrument(index: int) -> Resource:
 	return RULES.instruments[index]
 
 func wave_data() -> Resource:
-	return RULES.waves[wave]
+	return _waves[wave]
 
 func incoming(horizon: float) -> PackedVector2Array:
 	var positions := PackedVector2Array()
-	if state != State.FIGHT and state != State.PREPARE:
+	if practicing or (state != State.FIGHT and state != State.PREPARE):
 		return positions
 	var entries: PackedVector4Array = wave_data().spawns
 	for index in range(_spawn_index, entries.size()):
@@ -169,6 +187,8 @@ func cast(direction: Vector2, fraction := 0.0) -> Shot:
 func _make_shot(index: int, start: Vector2, direction: Vector2, timed: bool, ensemble: bool) -> Shot:
 	var data := instrument(index)
 	var shot := Shot.new()
+	_next_shot_id += 1
+	shot.id = _next_shot_id
 	shot.instrument = index
 	shot.origin = start
 	shot.direction = direction
@@ -207,6 +227,7 @@ func _push(monster: Monster, direction: Vector2, force: float, chain: Chain, tin
 	events.append({
 		"kind": "hit", "position": monster.position, "tint": tint, "direction": heading, "time": time,
 		"monster_id": monster.id, "instrument": shot.instrument if shot != null else -1,
+		"shot_id": shot.id if shot != null else 0,
 		"direct": shot != null, "on_beat": shot != null and shot.on_beat, "ensemble": shot != null and shot.ensemble,
 		"first_ensemble": shot != null and shot.ensemble and shot.hits.size() == 1, "echo": shot != null and shot.echo,
 		"force": monster.velocity.length(),
@@ -285,7 +306,7 @@ func _advance_monsters(dt: float) -> void:
 		if not FIELD.has_point(monster.position):
 			clears += 1
 			score += 20 if monster.kind == 2 else 10
-			events.append({"kind": "out", "position": monster.position, "direction": monster.velocity.normalized(), "enemy": monster.kind})
+			events.append({"kind": "out", "position": monster.position, "direction": monster.velocity.normalized(), "enemy": monster.kind, "monster_id": monster.id})
 		elif monster.position.distance_to(LAMP) < LAMP_RADIUS + monster.radius * 0.5:
 			if shield:
 				shield = false
@@ -296,7 +317,7 @@ func _advance_monsters(dt: float) -> void:
 		else:
 			survivors.append(monster)
 	monsters = survivors
-	if lamps == 0:
+	if lamps == 0 and not practicing:
 		state = State.LOST
 
 func tick(dt: float, move := Vector2.ZERO) -> void:
@@ -311,6 +332,10 @@ func tick(dt: float, move := Vector2.ZERO) -> void:
 		if phase < PREP:
 			return
 		state = State.FIGHT
+	if practicing:
+		_advance_shots(dt)
+		_advance_monsters(dt)
+		return
 	var entries: PackedVector4Array = wave_data().spawns
 	while _spawn_index < entries.size() and phase - PREP + 0.000001 >= entries[_spawn_index].w:
 		var entry := entries[_spawn_index]
@@ -319,6 +344,6 @@ func tick(dt: float, move := Vector2.ZERO) -> void:
 	_advance_shots(dt)
 	_advance_monsters(dt)
 	if state == State.FIGHT and monsters.is_empty() and _spawn_index == entries.size():
-		state = State.WON if wave == RULES.waves.size() - 1 else State.CHOOSE
+		state = State.WON if wave == wave_count() - 1 else State.CHOOSE
 		_echoes.clear()
 		shots.clear()

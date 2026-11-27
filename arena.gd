@@ -3,6 +3,7 @@ extends Node2D
 const Model = preload("res://stage_model.gd")
 const StageProjection = preload("res://stage_projection.gd")
 const PaperWaves = preload("res://paper_waves.gd")
+const Tutorial = preload("res://tutorial.gd")
 const GOLD := Color("#f9cf89")
 const ATTACK_POSE_TIME := 0.21
 const REACTION_TIME := 0.12
@@ -28,6 +29,7 @@ var _hit_reactions: Dictionary[int, Dictionary] = {}
 var acting := false
 var cursor := Vector2.ZERO
 var show_cursor := false
+var show_practice_marker := false
 var beat_clock := 0.0
 
 func push_event(event: Dictionary) -> void:
@@ -51,7 +53,7 @@ func clear_effects() -> void:
 	_hit_reactions.clear()
 
 func update_effects(delta: float) -> float:
-	if attack_pose != null and (attack_pose.age >= ATTACK_POSE_TIME or model.state != Model.State.FIGHT):
+	if attack_pose != null and (attack_pose.age >= ATTACK_POSE_TIME or not model.shots.has(attack_pose)):
 		attack_pose = null
 	for monster_id in _hit_reactions.keys():
 		if model.time - float(_hit_reactions[monster_id].time) >= REACTION_TIME:
@@ -149,6 +151,9 @@ func _draw() -> void:
 	var boundary := PackedVector2Array([StageProjection.REAR_LEFT, StageProjection.REAR_RIGHT, StageProjection.FRONT_RIGHT, StageProjection.FRONT_LEFT, StageProjection.REAR_LEFT])
 	draw_polyline(boundary, Color("#f4c77a9d"), 1.1, true)
 	_draw_lamp_ground()
+	if show_practice_marker:
+		_floor_disc(Tutorial.MARKER, Tutorial.MARKER_RADIUS, Color("#edcb7038"))
+		_floor_arc(Tutorial.MARKER, Tutorial.MARKER_RADIUS, 0.0, TAU, 0.0, GOLD, 2.2)
 	for shot in model.shots:
 		_paper_waves.draw(shot)
 	for point in incoming:

@@ -11,8 +11,12 @@ func _check_scene() -> void:
 	root.add_child(stage)
 	stage.set_process(false)
 	await process_frame
-	if not _focus_is("开始游戏"):
-		_fail("The title did not focus Start.")
+	if not _focus_is("剧情模式"):
+		_fail("The title did not focus Story.")
+		return
+	_key(KEY_TAB)
+	if not _focus_is("守台试炼"):
+		_fail("Tab did not reach the trial entry.")
 		return
 	_key(KEY_TAB)
 	if not _focus_is("玩法说明"):
@@ -38,8 +42,9 @@ func _check_scene() -> void:
 		_fail("The sound button did not restore audio.")
 		return
 	_key(KEY_TAB)
+	_key(KEY_TAB)
 	_key(KEY_ENTER)
-	if stage.model.state != Model.State.PREPARE or stage.cover.visible:
+	if stage.model.state != Model.State.PREPARE or stage.cover.visible or stage.model.wave_count() != 5:
 		_fail("Starting a round failed to show the playable scene.")
 		return
 	stage.model.tick(Model.PREP)
@@ -80,7 +85,7 @@ func _check_scene() -> void:
 	stage.model.state = Model.State.WON
 	stage._arena_state_changed()
 	for node in stage.cover_copy.get_children():
-		if node is Button:
+		if node is Button and node.text == "再来一局":
 			_click(node)
 			break
 	if stage.model.levels[0] != 0 or stage.model.wave != 0 or stage.model.lamps != 3:
