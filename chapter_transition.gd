@@ -1,29 +1,34 @@
 extends Node2D
 
 const CHEST = preload("res://assets/chest-stage.jpg")
-const THEATRE = preload("res://assets/chapter-two-stage.png")
-const FoldingScreen = preload("res://folding_screen.gd")
+const LIFT = preload("res://assets/escort-lift.png")
+const ForestArt = preload("res://forest_art.gd")
 const SIZE := Vector2(1250, 780)
 const FOLD_END := 0.42
 const CLOSE_END := 1.48
 const LOCK_END := 1.66
 const PUSH_START := 1.72
+const MATCH_START := 2.00
 const REVEAL_START := 2.08
-const TITLE_START := 2.88
-const END := 3.20
+const MATCH_END := 2.24
+const TITLE_START := 2.98
+const LEAP_START := 3.15
+const HANDOFF_START := 3.45
+const END := 3.85
 const BRASS := Color("#dfae6c")
 const DARK := Color("#080a0e")
 const REAR := Vector2(480, 98)
 const FRONT := Vector2(480, 471)
 const CLASP_REFLECTION := FRONT + Vector2(0, 26.5)
-const SCREEN_AXIS := Vector2(625, 398)
+
 const MATCH_ZOOM := 2.45
 const CHEST_SOURCE := Vector2(1672, 941)
-var _folding_screen := FoldingScreen.new(self)
+
 
 var stage_at := Vector2.ZERO
 var stage_scale := 1.0
 var elapsed := 0.0
+var landing_foot := Vector2.ZERO
 
 func seek(seconds: float) -> void:
 	elapsed = clampf(seconds, 0.0, END)
@@ -37,18 +42,16 @@ func chest_camera() -> Transform2D:
 func chest_transform() -> Transform2D:
 	return chest_camera() * Transform2D(0.0, Vector2.ONE * stage_scale, 0.0, stage_at)
 
-func theatre_camera() -> Transform2D:
-	var pull := smoothstep(REVEAL_START, 2.58, elapsed)
-	return _camera(SCREEN_AXIS, (SIZE * 0.5).lerp(SCREEN_AXIS, pull), lerpf(MATCH_ZOOM, 1.0, pull))
-
 func _camera(subject: Vector2, target: Vector2, zoom: float) -> Transform2D:
 	return Transform2D(0.0, Vector2.ONE * zoom, 0.0, target - subject * zoom)
 
 func _draw() -> void:
-	if elapsed >= REVEAL_START:
-		_draw_theatre()
-	elif elapsed >= FOLD_END:
+	if elapsed >= FOLD_END and elapsed < REVEAL_START:
 		_draw_chest()
+	if elapsed >= MATCH_START:
+		_draw_lift()
+	elif elapsed >= LOCK_END:
+		_draw_match_light(chest_transform() * CLASP_REFLECTION)
 
 func _draw_chest() -> void:
 	var advance := clampf(inverse_lerp(FOLD_END, CLOSE_END, elapsed), 0.0, 1.0)
@@ -105,8 +108,6 @@ func _draw_chest() -> void:
 	draw_set_transform(Vector2.ZERO)
 	var match_fade := smoothstep(1.83, REVEAL_START, elapsed)
 	draw_rect(Rect2(Vector2.ZERO, SIZE), Color(DARK, match_fade))
-	var shine := 0.32 * smoothstep(LOCK_END, 1.79, elapsed)
-	_draw_reflection(view * CLASP_REFLECTION, lerpf(shine, 1.0, match_fade))
 
 func _draw_lid_frame(lid: PackedVector2Array, outside: bool) -> void:
 	var trace := lid.duplicate()
@@ -166,93 +167,59 @@ func _draw_clasp(at: Vector2, closed: float) -> void:
 	if flash > 0:
 		draw_circle(tip - Vector2(0, 7), 18.0 * flash, Color(1.0, 0.65, 0.28, flash * 0.26), true, -1, true)
 
-func _draw_theatre() -> void:
-	var light := smoothstep(REVEAL_START, 2.56, elapsed)
-	var turn := smoothstep(2.54, 2.85, elapsed)
-	var view := theatre_camera()
-	draw_rect(Rect2(Vector2.ZERO, SIZE), DARK)
-	draw_set_transform_matrix(view)
-	draw_texture_rect(THEATRE, Rect2(Vector2.ZERO, SIZE), false, Color(1.0, 0.98, 0.96, light))
-	_draw_screen(SCREEN_AXIS, light, turn, view)
-	_draw_side_light()
-	_draw_tone(SCREEN_AXIS, smoothstep(2.55, 3.05, elapsed), light, turn)
+func _draw_lift() -> void:
+	var light := smoothstep(MATCH_START, 2.43, elapsed)
+	var lift := smoothstep(2.32, 3.07, elapsed)
+	var step := smoothstep(3.17, END, elapsed)
+	var inset := Vector2(47, 32)
+	var plate := Rect2(-inset + Vector2(-21 * step, 20 * (1.0 - lift)), SIZE + inset * 2)
+	var hand := plate.position + plate.size * Vector2(0.545, 0.604)
+	var handle := hand + Vector2(-17.0 * (1.0 - lift), lerpf(133.0, 4.0, lift))
+	var swing := -0.11 * (1.0 - lift) + 0.025 * sin(step * TAU)
+	var clasp := handle + (ForestArt.CASE_CLASP * 1.02).rotated(swing)
+	# Keep the two clasps aligned at the cut, then pull back to the traveler.
+	var pull := smoothstep(REVEAL_START, 2.60, elapsed)
+	var zoom := lerpf(2.55, 1.0, pull)
+	var focus := (chest_transform() * CLASP_REFLECTION).lerp(clasp, pull)
+	var view := _camera(clasp, focus, zoom)
+	if elapsed >= REVEAL_START:
+		draw_rect(Rect2(Vector2.ZERO, SIZE), DARK)
+	draw_texture_rect(LIFT, Rect2(view * plate.position, plate.size * zoom), false, Color(1, 1, 1, light))
+	ForestArt.draw_case(self, view * handle, 1.02 * zoom, swing, light)
+	if elapsed < MATCH_END:
+		_draw_match_light(focus)
+	if elapsed >= LEAP_START:
+		_draw_paper_leap(view * handle)
+
+func _draw_match_light(at: Vector2) -> void:
+	var shine := smoothstep(LOCK_END, 1.83, elapsed) * (1.0 - smoothstep(REVEAL_START, MATCH_END, elapsed))
+	draw_circle(at, 13.0, Color(BRASS, 0.11 * shine), true, -1.0, true)
+	draw_circle(at, 4.5, Color(BRASS, 0.72 * shine), true, -1.0, true)
+
+func _draw_paper_leap(handle: Vector2) -> void:
+	var glide := smoothstep(LEAP_START, 3.73, elapsed)
+	if glide <= 0.0:
+		return
+	var source_foot := handle + Vector2(-65, 78)
+	var foot := _leap_foot(source_foot, glide)
+	var angle := lerpf(-0.30, 0.0, glide)
+	var scale_at_foot := lerpf(1.0, 0.82, glide)
+	var trail := PackedVector2Array()
+	for index in range(22):
+		var progress := float(index) / 21.0 * glide
+		trail.append(_leap_foot(source_foot, progress) - Vector2(0, 16))
+	draw_polyline(trail, Color(0.98, 0.60, 0.33, 0.22), 12.0, true)
+	draw_polyline(trail, Color("#edc487"), 1.8, true)
+	draw_set_transform(foot - Vector2(0, 21).rotated(angle) * scale_at_foot, angle, Vector2.ONE * scale_at_foot)
+	draw_colored_polygon(PackedVector2Array([Vector2(-18, 17), Vector2(-12, -7), Vector2(7, -11),
+		Vector2(12, 2), Vector2(20, 18), Vector2(1, 21)]), Color("#3b8a80"))
+	draw_line(Vector2(-12, 16), Vector2(14, 17), Color("#c9a875"), 2.3, true)
+	draw_circle(Vector2(0, -13), 7.0, Color("#dbc49d"), true, -1, true)
+	draw_line(Vector2(-9, -18), Vector2(8, -19), Color("#242523"), 5.0, true)
 	draw_set_transform(Vector2.ZERO)
-	_draw_reflection(view * SCREEN_AXIS, 1.0 - smoothstep(REVEAL_START, 2.49, elapsed))
 
-func _draw_reflection(at: Vector2, strength: float) -> void:
-	if strength <= 0.0:
-		return
-	for ring in range(6, 0, -1):
-		draw_circle(at, float(ring) * 4.6, Color(0.96, 0.61, 0.31, 0.033 * strength), true, -1, true)
-	draw_arc(at + Vector2(0, 3), 9.0, -2.67, -0.41, 24, Color(1.0, 0.66, 0.29, strength * 0.72), 3.8, true)
-	draw_line(at - Vector2(5, -1), at + Vector2(5, -2), Color(1.0, 0.88, 0.65, strength), 2.2, true)
-
-func _draw_side_light() -> void:
-	var amount := smoothstep(2.20, 2.73, elapsed)
-	var strength := sin(amount * PI) * 0.15
-	if strength <= 0.001:
-		return
-	var peak := lerpf(179.0, 1050.0, amount)
-	var a := Vector2(peak - 410, 239)
-	var b := Vector2(peak - 147, 695)
-	var c := Vector2(peak + 159, 280)
-	var d := Vector2(peak + 427, 725)
-	var middle_top := a.lerp(c, 0.63)
-	var middle_bottom := b.lerp(d, 0.63)
-	var spill := Color(1.0, 0.66, 0.29, 0.0)
-	var stations := [Vector2(0.0, 0.0), Vector2(0.30, 1.0), Vector2(0.72, 0.78), Vector2(1.0, 0.0)]
-	for index in range(stations.size() - 1):
-		var top: Vector2 = stations[index]
-		var bottom: Vector2 = stations[index + 1]
-		var warm_top := Color(spill, strength * top.y)
-		var warm_bottom := Color(spill, strength * bottom.y)
-		var center_top := middle_top.lerp(middle_bottom, top.x)
-		var center_bottom := middle_top.lerp(middle_bottom, bottom.x)
-		draw_polygon(PackedVector2Array([a.lerp(b, top.x), center_top, center_bottom, a.lerp(b, bottom.x)]),
-			PackedColorArray([spill, warm_top, warm_bottom, spill]))
-		draw_polygon(PackedVector2Array([center_top, c.lerp(d, top.x), c.lerp(d, bottom.x), center_bottom]),
-			PackedColorArray([warm_top, spill, spill, warm_bottom]))
-
-func _draw_screen(at: Vector2, light: float, turn: float, view: Transform2D) -> void:
-	_draw_paper_shadow(at + Vector2(281 - 34 * turn, 48), light, turn, view)
-	_folding_screen.draw(at, light, turn, view)
-
-func _draw_paper_shadow(at: Vector2, light: float, turn: float, view: Transform2D) -> void:
-	var shadow := PackedVector2Array([Vector2(-47, 23), Vector2(-50, -11), Vector2(-37, -28),
-		Vector2(-30, -46), Vector2(-14, -35), Vector2(4, -46), Vector2(14, -30), Vector2(27, -13),
-		Vector2(30, 6), Vector2(18, 32), Vector2(-4, 48), Vector2(-26, 36)])
-	var sway := Vector2(10 * turn, -6 * turn)
-	draw_set_transform_matrix(view * Transform2D(-0.13 + turn * 0.13, Vector2(1.06, 1.05), 0.0, at + sway))
-	draw_colored_polygon(shadow, Color(0.095, 0.041, 0.045, light))
-	shadow.append(shadow[0])
-	draw_polyline(shadow, Color(0.67, 0.25, 0.16, light * 0.74), 2.0, true)
-	for x in [-16, 9]:
-		var eye := Vector2(x, -4)
-		draw_line(eye - Vector2(5, 2), eye + Vector2(5, 1), Color(0.94, 0.48, 0.24, light * 0.82), 2.4, true)
-	draw_set_transform_matrix(view)
-
-func _draw_tone(at: Vector2, travel: float, light: float, turn: float) -> void:
-	if travel <= 0.0:
-		return
-	var begin := at + Vector2(-314, 216)
-	var bend := at + Vector2(167, 201)
-	var across := at + Vector2(279 - 10 * turn, 173)
-	var end := at + Vector2(292 - 24 * turn, 22)
-	var trace := PackedVector2Array()
-	for index in range(43):
-		var t := float(index) / 42.0 * travel
-		trace.append(begin.lerp(bend, t / 0.54) if t < 0.54 else bend.bezier_interpolate(
-			bend + Vector2(120, 0), across, end, (t - 0.54) / 0.46))
-	draw_polyline(trace, Color(1.0, 0.46, 0.21, 0.13 * light), 17.0, true)
-	draw_polyline(trace, Color(0.94, 0.64, 0.31, 0.54 * light), 3.2, true)
-	draw_polyline(trace, Color(1.0, 0.85, 0.56, 0.86 * light), 1.25, true)
-	var head := trace[-1]
-	for index in range(4, 0, -1):
-		draw_circle(head, index * 4.0, Color(1.0, 0.66, 0.30, 0.075 * light), true, -1, true)
-	draw_circle(head, 3.0, Color(1.0, 0.92, 0.68, light), true, -1, true)
-	for index in range(2, trace.size(), 3):
-		var point := trace[index] + Vector2(sin(index * 4.7) * 5.0, cos(index * 5.7) * 10.0)
-		draw_circle(point, 1.0 + index % 3 * 0.4, Color(1.0, 0.72, 0.40, light * 0.52), true, -1, true)
+func _leap_foot(source_foot: Vector2, progress: float) -> Vector2:
+	return source_foot.lerp(landing_foot, progress) - Vector2(0, 112.0 * sin(progress * PI))
 
 func _at(quad: PackedVector2Array, u: float, v: float) -> Vector2:
 	# Use the ends' widths as reciprocal depth so atlas details do not shear.

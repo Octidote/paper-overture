@@ -11,6 +11,7 @@ enum Edge { LEFT, RIGHT, REAR, FRONT }
 var _project: Basis
 var _unproject: Basis
 var rim: PackedVector2Array
+var field := Model.FIELD
 
 func _init(a := REAR_LEFT, b := REAR_RIGHT, c := FRONT_RIGHT, d := FRONT_LEFT) -> void:
 	# A projective map keeps straight attack paths straight on the trapezoid.
@@ -49,13 +50,13 @@ static func near_edge(world: Vector2) -> Edge:
 			nearest = index
 	return nearest as Edge
 
-static func clip_floor_segment(from: Vector2, to: Vector2) -> PackedVector2Array:
+static func clip_floor_segment(from: Vector2, to: Vector2, bounds := Model.FIELD) -> PackedVector2Array:
 	var delta := to - from
 	var start := 0.0
 	var finish := 1.0
 	for axis in range(2):
-		var low := Model.FIELD.position[axis]
-		var high := Model.FIELD.end[axis]
+		var low := bounds.position[axis]
+		var high := bounds.end[axis]
 		if is_zero_approx(delta[axis]):
 			if from[axis] < low or from[axis] > high:
 				return PackedVector2Array()

@@ -1,244 +1,307 @@
 extends SceneTree
 
-const Stage = preload("res://stage.gd")
 const Model = preload("res://stage_model.gd")
-const Chapter = preload("res://chapter_two.gd")
+const Stage = preload("res://stage.gd")
+const Escort = preload("res://escort_run.gd")
 const SCENE = preload("res://stage.tscn")
 
 var stage: Stage
 var failures := 0
 var capture := "--capture" in OS.get_cmdline_user_args()
-var sound := "--sound" in OS.get_cmdline_user_args()
 
 func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
-	_check_interactions()
+	_mechanics()
+	_check_town_pressure()
 	stage = SCENE.instantiate() as Stage
 	root.add_child(stage)
+	# The test drives focus loss at a fixed checkpoint.
+	root.focus_exited.disconnect(stage._lose_focus)
+	root.focus_entered.disconnect(stage._gain_focus)
 	stage.set_process(false)
-	if not sound:
+	if "--sound" not in OS.get_cmdline_user_args():
 		stage._toggle_sound()
-	stage._open_story()
-	stage.story_intro = false
-	stage.model.state = Model.State.WON
-	stage._arena_state_changed()
-	_click_button("下一关")
-	_key(KEY_ESCAPE)
-	await process_frame
-	_check(stage.chapter_view == Stage.ChapterView.PREVIEW and _button("入场").has_focus(), "Reveal focuses Enter Stage")
-	await _frame("entry")
-	_key(KEY_ENTER)
-	var practice := stage.model
-	_check(practice.practicing and practice.chapter.side == -1 and practice.monsters[0].sheltered, "Practice starts left with one right-side shadow")
-	await _frame("practice")
-
-	_wait_shot(1, false)
-	_shoot(Chapter.AXIS)
-	_ticks(26)
-	_check(practice.chapter.side == -1 and stage.feedback == "偏拍", "Offbeat axis contact cannot turn the screen")
-	_wait_shot(1, true)
-	_shoot(Chapter.AXIS + Vector2(40, 0))
-	_ticks(28)
-	_check(practice.chapter.side == -1, "The suona fan edge cannot turn the screen")
-	practice.position = Vector2(829, 251)
-	_wait_shot(0, true)
-	_shoot(Chapter.PRACTICE_SHADOW)
-	_ticks(50)
-	_check(practice.monsters[0].sheltered and practice.monsters[0].velocity == Vector2.ZERO, "Direct sound leaves a concealed shadow in place")
-	practice.position = Chapter.START
-	_wait_shot(0, false)
-	_shoot(Chapter.INLET)
-	_ticks(56)
-	_check(practice.monsters[0].sheltered, "Borrowing along the empty left route misses the right shadow")
-	_wait_shot(0, true)
-	_shoot(Chapter.AXIS)
-	_check(practice.chapter.side == -1, "The axis waits for the traveling shot")
-	_ticks(26)
-	_check(practice.chapter.side == 1 and stage.feedback == "已换向", "An on-beat axis hit turns the screen")
-	await _frame("right-route")
-	_wait_shot(0, false)
-	_shoot(Chapter.INLET)
-	_ticks(31)
-	_check(practice.shots.any(func(note: Model.Shot) -> bool: return note.borrowed and note.direction == Vector2.RIGHT and not note.on_beat),
-		"Offbeat borrowing still launches the selected route")
-	await _frame("borrow")
-	var held := practice.time
-	stage._lose_focus()
-	_ticks(20)
-	_check(stage.paused and practice.time == held, "Focus loss freezes the fight and the borrowed shot")
-	_click_button("继续")
-	for index in range(320):
-		if stage.model != practice:
-			break
-		_ticks(1)
-	_check(stage.model.state == Model.State.PREPARE and stage.model.lamps == 3 and stage.model.chapter.side == 1,
-		"Borrowed ejection opens a fresh four-beat battle with three lamps")
-	await _frame("count-in")
-	_ticks(267)
-	for index in range(3):
-		stage.model.spawn(Model.LAMP, 0)
-	_ticks(2)
-	_check(stage.model.state == Model.State.LOST and _button("重试第二关") != null, "Three lamp losses bring up the chapter retry")
-	await _frame("defeat")
+	stage._start_escort(false)
+	_check(stage.model.state == Model.State.PREPARE and stage.model.escort.traveler.x == 0.0, "Escort starts with a count-in")
+	await _frame("start")
+	if capture:
+		await _traveler_frames()
+		stage._start_escort(false)
+	stage.model.escort.charms = 1
+	stage.model.escort._hurt(stage.model)
+	_process_ticks(260)
+	_check(stage.model.state == Model.State.LOST and _button("重试第二关") != null, "Before the bridge failure offers a full restart")
 	_click_button("重试第二关")
-	_check(stage.model.state == Model.State.PREPARE and stage.model.lamps == 3 and not stage.model.chapter.training,
-		"Retry starts directly at the chapter count-in")
-	await _play_battle(true)
-	_check(_button("重玩第二关") != null and _button("下一关") == null, "Victory has chapter replay and no third-chapter action")
+	_check(stage.model.escort.charms == 3 and stage.model.escort.traveler.x == 0.0, "Full restart restores charms at the forest entry")
+	await _play(false)
+	_check(_button("重玩第二关") != null, "Victory presents the escort replay")
 	await _frame("victory")
 	_click_button("重玩第二关")
-	_check(stage.model.practicing and stage.model.chapter.side == -1, "Replay returns to practice")
-	stage._start_chapter_two(false)
-	await _play_battle(false)
+	_check(stage.model.escort.traveler.x == 0.0, "Replay starts at the forest entry")
+	await _play(true)
+	_check(stage.model.escort.checkpoint, "The stone lantern records the bridge")
+	var lost := stage.model
+	# Use the current route state to check the same result path after the bridge.
+	lost.state = Model.State.FIGHT
+	lost.escort.traveler = Vector2(Escort.CHECKPOINT + 60.0, Escort.trail_y(Escort.CHECKPOINT + 60.0))
+	lost.escort.protected_until = -1
+	lost.escort.shield_until = -1
+	lost.escort.charms = 1
+	lost.escort._hurt(lost)
+	_process_ticks(2)
+	_check(_button("从桥后重试") != null, "After bridge failure offers the bridge checkpoint")
+	await _frame("bridge-retry")
+	_click_button("从桥后重试")
+	_check(stage.model.escort.traveler.x == Escort.CHECKPOINT and stage.model.escort.charms == 3
+		and stage.model.monsters.is_empty(), "Bridge retry restores the traveler and discards old threats")
+	var phase := stage.model.phase
+	stage._lose_focus()
+	_process_ticks(15)
+	_check(stage.paused and stage.model.phase == phase, "Focus loss freezes the escort")
+	_click_button("继续")
+	await _play(true, "checkpoint-")
+	_check(stage.model.state == Model.State.WON, "Bridge retry continues all the way into the town")
+	await _frame("checkpoint-victory")
 	_click_button("返回主菜单")
-	_check(stage.model.chapter == null and not stage.arena._theatre and stage.model.state == Model.State.READY, "Returning restores the original stage and menu")
-	if failures == 0:
-		print("PASS chapter two: axis, both borrow routes, concealment, switched paper, lamp defense, loss, retry and two full clears")
+	_check(stage.model.escort == null and stage.model.state == Model.State.READY, "Returning restores the main menu")
 	stage._stop_audio()
-	await create_timer(0.1).timeout
+	await create_timer(0.10).timeout
+	if failures == 0:
+		print("PASS escort: threats, ward, both retries, two complete routes and checkpoint-to-town")
 	quit(1 if failures else 0)
 
-func _play_battle(early: bool) -> void:
+func _traveler_frames() -> void:
 	var game := stage.model
-	_ticks(260)
-	_wait_shot(0, true)
-	_shoot(Chapter.AXIS)
-	_ticks(20)
-	_check(game.chapter.side == -1, "Left-facing borrow is available during the real battle")
-	_wait_shot(0, true)
-	_shoot(Chapter.INLET)
-	_ticks(120)
-	_check(game.chapter.shadows_cleared(game.monsters) == 2, "A pipa borrow pierces and ejects both aligned left shadows")
-	if early:
-		_wait_shot(0, true)
-		_shoot(Chapter.AXIS)
-		_ticks(22)
-	_check(game.chapter.side == (1 if early else -1), "The screen is set ahead of the next hideout")
-	await _defend_until(15)
-	_home()
-	if early:
-		await _defend_until(16)
-		_check(game.chapter.moving_entered and game.chapter.shadow_side == 1, "Moving shadows first appear on the right")
-	else:
-		await _defend_until(22)
-		_check(game.chapter.warning_side(game.phase, Model.PREP, Model.BEAT) == -1 and game.chapter.warning_active(game.monsters),
-			"Left hideout flashes exactly two beats before the switch")
-		await _frame("warning")
-		await _defend_until(24)
-		_check(game.chapter.shadow_side == -1 and game.chapter.side == -1, "Papercuts switch into the pre-aligned left route")
-		await _frame("switched")
-	_home()
-	_wait_shot(1, true)
-	_shoot(Chapter.INLET)
-	_ticks(110)
-	_check(game.chapter.shadows_cleared(game.monsters) == 4, "Suona borrowed along the correct route clears the moving pair")
-	_check(early == (game.chapter.shadow_side == 1), "The chosen attack succeeds on the intended side of the switch")
-	await _defend_until(105)
-	for index in range(100):
-		if stage.cover.visible:
+	var escort := game.escort
+	_process_ticks(260)
+	game.position = escort.traveler - Vector2(63, 0)
+	await _frame("side-by-side")
+	escort._arrive(game, Escort.Kind.APE, -1.0)
+	for index in range(420):
+		if not escort.blocked.is_empty():
 			break
-		_ticks(1)
-	_check(game.state == Model.State.WON and game.lamps > 0 and game.choices == 0, "The continuous fight clears with a lamp left and no upgrade stop")
-	print("CHAPTER 2 ", "early" if early else "prepared", " plan: ",
-		snappedf(game.phase - Model.PREP, 0.1), " seconds, ", game.lamps, " lamps, ", game.clears, " ejections")
+		_process_ticks(1)
+	game.position = escort.traveler - Vector2(63, 0)
+	_check(not escort.blocked.is_empty(), "Wait for the stationary traveler capture")
+	await _frame("waiting")
+	escort._hurt(game)
+	for index in range(8):
+		_process_ticks(1)
+		if int(game.time * 21.0) % 2 == 0:
+			break
+	await _frame("hurt")
+	escort.shield(game)
+	_process_ticks(6)
+	await _frame("ward")
 
-func _check_interactions() -> void:
+func _mechanics() -> void:
 	var game := Model.new()
-	game.chapter = Chapter.new()
-	game.chapter.begin_practice(game)
-	game.chapter.side = 1
-	var lead := game.spawn(Vector2(760, 134), 0)
-	var rear := game.spawn(Vector2(800, 134), 2)
-	var shot := game.cast(game.position.direction_to(Chapter.INLET))
-	var latched := false
-	var outgoing: Model.Shot
-	for index in range(72):
-		game.tick(Model.STEP)
-		for event in game.events:
-			if event.kind == "screen_borrow":
-				latched = event.side == 1
-				game.chapter.side = -1
-		game.events.clear()
-		for note in game.shots:
-			if note.borrowed:
-				outgoing = note
-	_check(latched and outgoing != null and outgoing.direction == Vector2.RIGHT and outgoing.id == shot.id and game.notes == 1,
-		"The exit is latched at the inlet, preserving the shot and its stats")
-	_check(outgoing != null and outgoing.hits.has(lead.id) and game.best_chain > 0 and outgoing.chain.contacts.has(rear.id),
-		"A borrowed suona shot transfers a real chain collision")
-	var defender := Model.new()
-	defender.chapter = Chapter.new()
-	defender.chapter.begin_battle(defender)
-	defender.begin(false)
-	defender.equipped = 2
-	defender.position = Vector2(480, 243)
-	var attacker := defender.spawn(Vector2(480, 326), 0)
-	var bells := defender.cast(Vector2.DOWN)
-	for index in range(16):
-		defender.tick(Model.STEP)
-	_check(bells != null and bells.device == Chapter.Device.NONE and bells.hits.has(attacker.id)
-		and attacker.velocity.y > 0.0 and defender.lamps == 3, "Bells defend the lamps without activating screen hardware")
+	game.start_escort(false)
+	_check(game.cast(Vector2.RIGHT) == null, "The count-in blocks attacks")
+	game.begin(false)
+	var escort := game.escort
+	escort._arrive(game, Escort.Kind.APE, -1.0)
+	_model_ticks(game, 350)
+	_check(escort.knot_owner != 0 and not escort.blocked.is_empty(), "Ape knots stop the traveler")
+	var held := escort.traveler
+	_model_ticks(game, 18)
+	_check(escort.traveler.is_equal_approx(held), "The blocked traveler waits")
+	game.position = escort.knot - Vector2(185, 0)
+	game.equipped = 0
+	game.cast(Vector2.RIGHT)
+	_model_ticks(game, 45)
+	_check(escort.knot_owner == 0 and escort.traveler.x > held.x and escort.blocked.is_empty(), "A long-range pipa shot cuts the knot and restarts travel")
+	var bridge_ape: Escort.Threat = escort.threats.values()[0]
+	_check(is_equal_approx(bridge_ape.rebind_delay, 1.60), "The bridge ape keeps its previous rebind timing")
+	_model_ticks(game, 250)
+	_check(escort.knot_owner != 0, "A nearby ape can rebind once")
 
-func _defend_until(beat: int) -> void:
-	var game := stage.model
-	var target_time := Model.PREP + beat * Model.BEAT
-	var ticks := 0
-	while game.state == Model.State.FIGHT and game.phase + 0.000001 < target_time:
-		var threat: Model.Monster
-		var closest := INF
-		for monster in game.monsters:
-			var distance := monster.position.distance_to(Model.LAMP)
-			if not monster.sheltered and monster.velocity.length() < 94.0 and distance < closest:
-				threat = monster
-				closest = distance
-		if threat != null:
-			var desired := threat.position.move_toward(Model.LAMP, 83.0)
-			game.position = game.position.move_toward(desired, Model.PLAYER_SPEED * Model.STEP)
-			var outward := Model.LAMP.direction_to(threat.position)
-			var distance := game.position.distance_to(threat.position)
-			if outward.dot(game.position.direction_to(threat.position)) > 0.70 and Model.beat_near(game.phase):
-				var instrument := 2 if distance < 130.0 and closest < 153.0 else 1
-				if distance < (145.0 if instrument == 2 else 200.0) and _ready_shot(instrument):
-					stage._equip(instrument)
-					_shoot(threat.position)
-		_ticks(1)
-		ticks += 1
-		if ticks % 160 == 0:
-			await process_frame
+	var ward := Model.new()
+	ward.start_escort(false)
+	ward.begin(false)
+	ward.equipped = 2
+	ward.position = ward.escort.traveler - Vector2(36, 0)
+	ward.cast(Vector2.RIGHT)
+	_model_ticks(ward, 7)
+	_check(ward.escort.shield_until > ward.time, "An on-beat bell ring creates a ward")
+	ward.escort._hurt(ward)
+	_check(ward.escort.charms == 3 and ward.escort.shields_used == 1 and ward.escort.shield_until < ward.time, "The ward absorbs exactly one attack")
+	ward.escort._hurt(ward)
+	ward.escort._hurt(ward)
+	_check(ward.escort.charms == 2, "Post-impact protection prevents immediate double loss")
 
-func _home() -> void:
-	for index in range(220):
-		var game := stage.model
-		if game.position.distance_to(Chapter.START) < 2.0:
+	var rush := Model.new()
+	rush.start_escort(false)
+	rush.begin(false)
+	rush.escort._arrive(rush, Escort.Kind.BADGER, -1.0)
+	_model_ticks(rush, 79)
+	var threat: Escort.Threat = rush.escort.threats.values()[0]
+	_check(threat.motion == Escort.Motion.WARN, "The badger warns before the rush")
+	rush.equipped = 0
+	rush.position = threat.unit.position + Vector2(-98, 35)
+	rush.cast(rush.position.direction_to(threat.unit.position), 0.05)
+	_model_ticks(rush, 20)
+	_check(threat.motion == Escort.Motion.WARN, "An offbeat pipa shot cannot interrupt a braced badger")
+	rush.equipped = 1
+	rush.cast(rush.position.direction_to(threat.unit.position), 0.10)
+	_model_ticks(rush, 27)
+	_check(threat.motion == Escort.Motion.FLEE, "Suona interrupts the badger")
+
+	var crossing := Model.new()
+	crossing.start_escort(false)
+	crossing.begin(false)
+	crossing.escort._arrive(crossing, Escort.Kind.BADGER, -1.0)
+	for index in range(245):
+		if not crossing.escort.blocked.is_empty():
 			break
-		game.position = game.position.move_toward(Chapter.START, Model.PLAYER_SPEED * Model.STEP)
-		_ticks(1)
+		crossing.tick(Model.STEP)
+	_check(crossing.escort.blocked.begins_with("前方有纸獾"), "The traveler pauses before stepping onto a marked charge line")
+	var waiting_at := crossing.escort.traveler.x
+	_model_ticks(crossing, 115)
+	_check(crossing.escort.blocked.is_empty() and crossing.escort.traveler.x > waiting_at and crossing.escort.charms == 3,
+		"The traveler waits safely, then resumes after the charge")
+	var ambush := Model.new()
+	ambush.start_escort(false)
+	ambush.begin(false)
+	ambush.escort._arrive(ambush, Escort.Kind.CROW, -1.0)
+	_model_ticks(ambush, 320)
+	_check(ambush.escort.charms == 2, "An uninterrupted crow dive costs a real charm")
 
-func _wait_shot(instrument: int, on_beat: bool) -> void:
-	stage._equip(instrument)
-	for index in range(240):
-		var game := stage.model
-		var beat := roundi(game.phase / Model.BEAT)
-		var distance := absf(game.phase - beat * Model.BEAT)
-		var rhythm := distance < 0.025 and beat != game.last_good_beat if on_beat else distance > 0.14
-		if rhythm and _ready_shot(instrument):
-			return
-		_ticks(1)
-	_check(false, "Timed out finding a playable note")
+func _check_town_pressure() -> void:
+	var game := Model.new()
+	game.start_escort(true)
+	game.begin(false)
+	var escort := game.escort
+	escort.traveler = Vector2(3060, Escort.trail_y(3060))
+	_model_ticks(game, 146)
+	var ape: Escort.Threat = escort.threats.get(escort.knot_owner)
+	_check(ape != null and ape.kind == Escort.Kind.APE, "The town ape ties the first knot")
+	if ape != null:
+		escort.hit_knot(game)
+		_check(is_equal_approx(ape.rebind_at, game.time + 1.25), "The town ape schedules its rebind after 1.25 seconds")
+		_model_ticks(game, floori(1.25 / Model.STEP) - 1)
+		_check(ape.motion == Escort.Motion.ATTACK and escort.knot_owner == 0, "The rebind waits for its full interval")
+		_model_ticks(game, 5)
+		_check(ape.motion == Escort.Motion.WARN and ape.replacement, "The town ape starts one rebind with a warning")
+		_model_ticks(game, 85)
+		_check(escort.knot_owner == ape.unit.id, "The rebind places another knot")
+		escort.hit_knot(game)
+		_check(is_inf(ape.rebind_at), "The town ape cannot rebind a second time")
 
-func _ready_shot(instrument: int) -> bool:
+	game = Model.new()
+	game.start_escort(true)
+	game.begin(false)
+	escort = game.escort
+	escort._next = Escort.ENCOUNTERS.size() - 2
+	escort.traveler = Vector2(3900, Escort.trail_y(3900))
+	for index in range(220):
+		game.tick(Model.STEP)
+		if escort.threats.size() == 2:
+			break
+	_check(escort.traveler.x >= 3960.0 and escort.traveler.x < 3961.0 and escort.threats.size() == 2,
+		"The last badger spawns as the traveler crosses 3960")
+	_model_ticks(game, 70)
+	var crow_warning := false
+	var badger_warning := false
+	for threat in escort.threats.values():
+		crow_warning = crow_warning or (threat.kind == Escort.Kind.CROW and threat.motion == Escort.Motion.WARN)
+		badger_warning = badger_warning or (threat.kind == Escort.Kind.BADGER and threat.motion == Escort.Motion.WARN)
+	_check(crow_warning and badger_warning, "Both warning shapes overlap before the final crow dives")
+
+func _play(defensive: bool, capture_prefix := "") -> void:
 	var game := stage.model
-	return game.state == Model.State.FIGHT and game.time >= game.ready_at[instrument] and game.time >= game.last_fire + 0.22
+	var escort := game.escort
+	var used_bells := false
+	var cut := false
+	var bridge_frame := false
+	var crow_frame := false
+	var gate_frame := false
+	for index in range(14000):
+		if game.state in [Model.State.WON, Model.State.LOST]:
+			break
+		var intent := _decide(escort, defensive)
+		var point: Vector2 = intent.point
+		var destination: Vector2 = intent.destination
+		var instrument: int = intent.instrument
+		if stage._live():
+			game.position = escort.walkable(game.position.move_toward(destination, Model.PLAYER_SPEED * Model.STEP))
+		var distance := game.position.distance_to(point)
+		if instrument >= 0 and game.state == Model.State.FIGHT:
+			stage._equip(instrument)
+			var in_reach := distance < float(game.instrument(instrument).reach) - 16.0
+			var beat_ok := instrument != 2 or (Model.beat_near(game.phase) and roundi(game.phase / Model.BEAT) != game.last_good_beat)
+			if in_reach and beat_ok and game.time >= game.ready_at[instrument] and game.time >= game.last_fire + 0.222:
+				var before := game.notes
+				_shoot(point)
+				if game.notes > before and instrument == 2:
+					used_bells = true
+		if escort.knot_owner != 0:
+			cut = true
+			if not bridge_frame:
+				bridge_frame = true
+				await _frame(capture_prefix + "knot")
+		if not crow_frame:
+			for threat in escort.threats.values():
+				if threat.kind == Escort.Kind.CROW and threat.motion == Escort.Motion.WARN:
+					crow_frame = true
+					await _frame(capture_prefix + "crow")
+					break
+		if not gate_frame and escort.traveler.x >= Escort.GATE - 100.0:
+			gate_frame = true
+			await _frame(capture_prefix + "gate")
+		_process_ticks(1)
+		if index % 300 == 0:
+			await process_frame
+	_check(cut and game.state == Model.State.WON and escort.traveler.x == Escort.GATE, "The escort reaches the town after dealing with knots")
+	_check(not defensive or used_bells, "The close escort route uses the bells")
+	if not defensive:
+		_check(escort.threats.values().any(func(threat: Escort.Threat) -> bool: return threat.motion == Escort.Motion.CHASE),
+			"Reaching the town wins while the final badger is still chasing")
+	print("ESCORT ", "close guard" if defensive else "forward pipa", ": ",
+		snappedf(game.phase - Model.PREP, 0.1), " seconds, ", escort.charms, " charms, ", escort.interrupted, " interrupted, ", escort.threats.size(), " remaining")
 
-func _ticks(count: int) -> void:
+func _decide(escort: Escort, defensive: bool) -> Dictionary:
+	var traveler := escort.traveler
+	var desired := traveler + (Vector2(-28, 32) if defensive else Vector2(87, 21))
+	var target := Vector2.ZERO
+	var instrument := -1
+	for threat in escort.threats.values():
+		if threat.chase_after_rush or threat.motion == Escort.Motion.FLEE or threat.kind == Escort.Kind.APE:
+			continue
+		if threat.kind == Escort.Kind.CROW:
+			if threat.unit.position.distance_to(desired) > 132.0 and defensive:
+				continue
+			target = threat.unit.position
+			instrument = 2 if defensive else 0
+			break
+		if threat.kind == Escort.Kind.BADGER and escort.knot_owner == 0:
+			target = threat.unit.position
+			instrument = 1
+	if instrument < 0 and escort.knot_owner != 0:
+		instrument = 0
+		target = escort.knot
+		if not defensive:
+			desired = escort.knot - Vector2(104, 0)
+	return {"point": target, "destination": desired, "instrument": instrument}
+
+func _model_ticks(game: Model, count: int) -> void:
+	for index in range(count):
+		game.tick(Model.STEP)
+
+func _process_ticks(count: int) -> void:
 	for index in range(count):
 		stage._process(Model.STEP)
 
 func _shoot(at: Vector2) -> void:
 	stage._reset_clock()
-	_click(stage.arena.get_global_transform_with_canvas() * stage.arena.projection.to_screen(at))
+	var point := stage.arena.projection.to_screen(at)
+	for threat in stage.model.escort.threats.values():
+		if threat.kind == Escort.Kind.CROW and threat.unit.position.is_equal_approx(at):
+			point = stage.arena._forest.crow_at(threat, stage.model.time)
+			break
+	_click(stage.arena.get_global_transform_with_canvas() * point)
 
 func _button(text: String) -> Button:
 	for child in stage.cover_copy.get_children():
@@ -261,20 +324,12 @@ func _click(at: Vector2) -> void:
 		event.global_position = at
 		root.push_input(event, true)
 
-func _key(code: Key) -> void:
-	for pressed in [true, false]:
-		var event := InputEventKey.new()
-		event.physical_keycode = code
-		event.keycode = code
-		event.pressed = pressed
-		root.push_input(event, true)
-
 func _frame(name: String) -> void:
 	await process_frame
 	if capture:
 		await RenderingServer.frame_post_draw
 		var image := root.get_texture().get_image()
-		var output := "res://build/chapter-two-%dx%d-%s.jpg" % [image.get_width(), image.get_height(), name]
+		var output := "res://build/escort-%dx%d-%s.jpg" % [image.get_width(), image.get_height(), name]
 		_check(image.save_jpg(output, 0.94) == OK, "Save capture " + name)
 
 func _check(condition: bool, message: String) -> void:

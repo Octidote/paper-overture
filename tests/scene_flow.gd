@@ -16,6 +16,8 @@ func _check_scene() -> void:
 		return
 	if not _check_title_motion(stage.title_backdrop):
 		return
+	if not _check_menu_hover(stage):
+		return
 	_key(KEY_TAB)
 	if not _focus_is("守台试炼"):
 		_fail("Tab did not reach the trial entry.")
@@ -35,13 +37,23 @@ func _check_scene() -> void:
 		_fail("Space did not return to the same menu item.")
 		return
 	_key(KEY_TAB)
-	_key(KEY_SPACE)
+	_key_event(KEY_SPACE, true)
+	var sound := root.gui_get_focus_owner() as Button
+	var keyboard_press := sound.get_theme_stylebox("pressed") as StyleBoxTexture
+	if sound.get_draw_mode() != BaseButton.DRAW_PRESSED or keyboard_press.texture != stage._jade_paper:
+		_fail("Keyboard activation away from the pointer did not use the non-hover press state.")
+		return
+	_key_event(KEY_SPACE, false)
 	if not stage.muted or not _focus_is("声音关"):
 		_fail("Space did not mute audio while keeping the same focus.")
 		return
 	_click(root.gui_get_focus_owner() as Button)
 	if stage.muted or not _focus_is("声音开"):
 		_fail("The sound button did not restore audio.")
+		return
+	_move_pointer(Vector2(10, 10))
+	if sound.get_draw_mode() != BaseButton.DRAW_NORMAL:
+		_fail("The clicked button retained the hover state after the pointer left.")
 		return
 	_key(KEY_TAB)
 	_key(KEY_TAB)
@@ -100,7 +112,7 @@ func _check_scene() -> void:
 	stage.queue_free()
 	await process_frame
 	await create_timer(0.12).timeout
-	print("PASS scene flow: title parallax, keyboard focus and sound, equipment without firing, pause click isolation, choices and restart")
+	print("PASS scene flow: title parallax, pointer hover, keyboard focus and sound, equipment without firing, pause click isolation, choices and restart")
 	quit()
 
 func _check_title_motion(backdrop: Control) -> bool:
@@ -133,28 +145,90 @@ func _check_title_motion(backdrop: Control) -> bool:
 		return false
 	return true
 
+func _check_menu_hover(stage) -> bool:
+	var story := root.gui_get_focus_owner() as Button
+	var sound: Button = stage.menu_sound
+	for button: Button in [story, sound]:
+		var normal := button.get_theme_stylebox("normal") as StyleBoxTexture
+		var hover := button.get_theme_stylebox("hover") as StyleBoxTexture
+		var pressed := button.get_theme_stylebox("pressed") as StyleBoxTexture
+		var hover_pressed := button.get_theme_stylebox("hover_pressed") as StyleBoxTexture
+		var focus := button.get_theme_stylebox("focus") as StyleBoxFlat
+		if normal.texture != stage._jade_paper or pressed.texture != stage._jade_paper \
+				or hover.texture != stage._seal_paper or hover_pressed.texture != stage._seal_paper or focus.draw_center:
+			_fail("Only the pointer hover states should use vermilion paper.")
+			return false
+	var off_buttons := Vector2(10, 10)
+	var story_center := _button_center(story)
+	var sound_center := _button_center(sound)
+	_move_pointer(off_buttons)
+	if story.get_draw_mode() != BaseButton.DRAW_NORMAL:
+		_fail("Initial focus should use the normal fill.")
+		return false
+	_move_pointer(story_center)
+	if story.get_draw_mode() != BaseButton.DRAW_HOVER:
+		_fail("The focused story entry should highlight when the pointer moves over it.")
+		return false
+	_move_pointer(sound_center)
+	if story.get_draw_mode() != BaseButton.DRAW_NORMAL or sound.get_draw_mode() != BaseButton.DRAW_HOVER:
+		_fail("Hover should follow the pointer to the next button.")
+		return false
+	_pointer_button(sound_center, true)
+	var press_style := "hover_pressed" if sound.get_draw_mode() == BaseButton.DRAW_HOVER_PRESSED else "pressed"
+	var mouse_press := sound.get_theme_stylebox(press_style) as StyleBoxTexture
+	if not sound.is_pressed() or mouse_press.texture != stage._seal_paper:
+		_fail("Pressing inside the button should use the hover press state.")
+		return false
+	_move_pointer(off_buttons, MOUSE_BUTTON_MASK_LEFT)
+	var outside_press := sound.get_theme_stylebox("pressed") as StyleBoxTexture
+	if sound.get_draw_mode() in [BaseButton.DRAW_HOVER, BaseButton.DRAW_HOVER_PRESSED] or outside_press.texture != stage._jade_paper:
+		_fail("Dragging outside should remove the hover state while held.")
+		return false
+	_pointer_button(off_buttons, false)
+	if stage.muted:
+		_fail("Releasing outside the button should cancel the click.")
+		return false
+	story.grab_focus()
+	return true
+
+func _button_center(button: Button) -> Vector2:
+	return button.get_global_transform_with_canvas() * (button.size * 0.5)
+
+func _move_pointer(position: Vector2, mask := 0) -> void:
+	var pointer := InputEventMouseMotion.new()
+	pointer.position = position
+	pointer.global_position = position
+	pointer.button_mask = mask
+	root.push_input(pointer, true)
+
+func _pointer_button(position: Vector2, down: bool) -> void:
+	var pointer := InputEventMouseButton.new()
+	pointer.position = position
+	pointer.global_position = position
+	pointer.button_index = MOUSE_BUTTON_LEFT
+	pointer.button_mask = MOUSE_BUTTON_MASK_LEFT if down else 0
+	pointer.pressed = down
+	root.push_input(pointer, true)
+
 func _click(button: Button) -> void:
-	var center := button.get_global_transform_with_canvas() * (button.size * 0.5)
-	for down in [true, false]:
-		var pointer := InputEventMouseButton.new()
-		pointer.position = center
-		pointer.global_position = center
-		pointer.button_index = MOUSE_BUTTON_LEFT
-		pointer.button_mask = MOUSE_BUTTON_MASK_LEFT if down else 0
-		pointer.pressed = down
-		root.push_input(pointer, true)
+	var center := _button_center(button)
+	_pointer_button(center, true)
+	_pointer_button(center, false)
 
 func _focus_is(value: String) -> bool:
 	var button := root.gui_get_focus_owner() as Button
 	return button != null and button.text == value
 
 func _key(code: Key) -> void:
-	for down in [true, false]:
-		var event := InputEventKey.new()
-		event.keycode = code
-		event.physical_keycode = code
-		event.pressed = down
-		root.push_input(event, true)
+	_key_event(code, true)
+	_key_event(code, false)
+
+func _key_event(code: Key, down: bool) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.physical_keycode = code
+	event.pressed = down
+	root.push_input(event, true)
 
 func _fail(reason: String) -> void:
 	push_error(reason)

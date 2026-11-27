@@ -118,7 +118,10 @@ def chapter_transition(time):
         floor += 0.29 * wood_chain(strike) + ring * math.exp(-strike * 39)
         floor += (0.092 * sine(813, strike) + 0.033 * sine(1229, strike)) * math.exp(-strike * 4.5)
     if time >= 2.55:
-        floor += 0.29 * pluck(time - 2.55, 293.66) + 0.17 * pluck(time - 2.83, 440)
+        floor += 0.24 * pluck(time - 2.55, 293.66) + 0.16 * pluck(time - 3.24, 440)
+    if time >= 3.05:
+        step = time - 3.05
+        floor += 0.19 * chest_drop(step) + 0.08 * grain(round(time * RATE)) * math.exp(-step * 26)
     return floor
 
 
@@ -154,4 +157,4 @@ if __name__ == "__main__":
         write_clip("wood-chain", 0.085, wood_chain)
         write_clip("chest-drop", 0.205, chest_drop)
     if not args.impact_only:
-        write_clip("chapter-transition", 3.20, chapter_transition)
+        write_clip("chapter-transition", 3.85, chapter_transition)

@@ -14,15 +14,16 @@ const STENCIL_REGIONS := [
 	Rect2(750, 197, 681, 334),
 	Rect2(1510, 250, 618, 248),
 ]
-const FIELD := Model.FIELD
 
 var _canvas: Node2D
 var _projection: StageProjection
-var _floor := PackedVector2Array([FIELD.position, Vector2(FIELD.end.x, FIELD.position.y), FIELD.end, Vector2(FIELD.position.x, FIELD.end.y)])
+var _floor: PackedVector2Array
 
 func _init(canvas: Node2D, projection: StageProjection) -> void:
 	_canvas = canvas
 	_projection = projection
+	var field := projection.field
+	_floor = PackedVector2Array([field.position, Vector2(field.end.x, field.position.y), field.end, Vector2(field.position.x, field.end.y)])
 
 func draw(shot: Model.Shot) -> void:
 	if shot.travel < 3.0:
@@ -157,7 +158,7 @@ func _cone_arc_angle(radius: float, half_angle: float, boost: float) -> float:
 
 func _fill(points: Array[Vector2], color: Color) -> void:
 	var path := PackedVector2Array(points)
-	var fully_inside := points.all(func(point: Vector2) -> bool: return FIELD.has_point(point))
+	var fully_inside := points.all(func(point: Vector2) -> bool: return _projection.field.has_point(point))
 	if fully_inside:
 		_canvas.draw_colored_polygon(_projected(path), color)
 		return
@@ -174,7 +175,7 @@ func _projected(path: PackedVector2Array) -> PackedVector2Array:
 	return transformed
 
 func _line(a: Vector2, b: Vector2, color: Color, width: float) -> void:
-	var segment := StageProjection.clip_floor_segment(a, b)
+	var segment := StageProjection.clip_floor_segment(a, b, _projection.field)
 	if segment.size() == 2 and not segment[0].is_equal_approx(segment[1]):
 		_canvas.draw_line(_projection.to_screen(segment[0]), _projection.to_screen(segment[1]), color, width, true)
 
@@ -183,7 +184,7 @@ func _stencil(index: int, center: Vector2, tangent: Vector2, size: Vector2, colo
 	var y := tangent.orthogonal() * size.y * 0.5
 	var corners := PackedVector2Array([center - x - y, center + x - y, center + x + y, center - x + y])
 	for point in corners:
-		if not FIELD.has_point(point):
+		if not _projection.field.has_point(point):
 			return
 	var source: Rect2 = STENCIL_REGIONS[index]
 	var uv_start := source.position / STENCILS.get_size()

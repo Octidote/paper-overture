@@ -11,6 +11,7 @@ var failures := 0
 var capture := "--capture" in OS.get_cmdline_user_args()
 var sound := "--sound" in OS.get_cmdline_user_args()
 var skip := "--skip-transition" in OS.get_cmdline_user_args()
+var late_skip := "--late-skip-transition" in OS.get_cmdline_user_args()
 var real_time := "--real-time" in OS.get_cmdline_user_args()
 
 func _initialize() -> void:
@@ -127,13 +128,12 @@ func _run() -> void:
 	_check(_button("重玩第一关") != null, "The story result can replay the level")
 	await _checkpoint("result")
 	await _play_transition()
-	_click(_button("入场"))
-	_check(stage.model.chapter != null and stage.model.practicing, "Completing chapter one leads to playable chapter-two practice")
+	_check(stage.model.escort != null and stage.model.state == Model.State.PREPARE, "Completing chapter one leads to the escort count-in")
 	_key(KEY_ESCAPE)
 	_click(_button("返回主菜单"))
 	_click(_button("结束本局"))
 	await _checkpoint("returned")
-	_check(stage.chapter_view == Stage.ChapterView.NONE and not stage.chapter_transition.visible and stage.arena.visible,
+	_check(stage.chapter_view == Stage.ChapterView.NONE and not stage.chapter_transition.visible and stage.arena.visible and stage.model.escort == null,
 		"Returning clears the cutscene and restores the arena")
 	_check(stage.arena.position == Stage.STAGE_AT and stage.arena.scale == Vector2.ONE * Stage.STAGE_SCALE
 		and stage.arena.lamp_light == 1.0, "Returning restores the normal camera and lamp lighting")
@@ -187,7 +187,20 @@ func _play_transition() -> void:
 	stage._gain_focus()
 	_ticks(1)
 	_check(stage.chapter_transition.elapsed > stamp and not stage.chapter_audio.stream_paused, "Focus gain resumes the cutscene")
-	if skip:
+	var preview: Model
+	if late_skip:
+		stage._process(3.62 - stage.chapter_transition.elapsed)
+		preview = stage.model
+		_check_handoff(preview)
+		stage._lose_focus()
+		_ticks(20)
+		_key(KEY_ESCAPE)
+		_check(is_equal_approx(stage.chapter_transition.elapsed, 3.62) and stage.chapter_suspended,
+			"The scene blend and skip both wait while focus is lost")
+		_check(not sound or stage.chapter_audio.stream_paused, "Audio waits for focus during the scene blend")
+		stage._gain_focus()
+		_key(KEY_ESCAPE)
+	elif skip:
 		_key(KEY_ESCAPE)
 	elif real_time:
 		var remaining := Transition.END - stage.chapter_transition.elapsed
@@ -197,31 +210,41 @@ func _play_transition() -> void:
 			await process_frame
 		stage.set_process(false)
 		var seconds := (Time.get_ticks_msec() - started) / 1000.0
-		_check(absf(seconds - remaining) <= 0.25, "The cutscene reaches preview in real time")
+		_check(absf(seconds - remaining) <= 0.25, "The cutscene reaches the count-in in real time")
 		print("Live cutscene playback: ", seconds, " seconds after focus tests")
 	else:
 		for checkpoint in [[0.2, "folding"], [0.95, "lid-edge"], [1.19, "lid-lowering"],
-				[1.51, "lid-closed"], [1.88, "match-push"], [2.0799, "match-clasp"], [2.08, "match-axis"],
-				[2.37, "reveal"], [3.02, "chapter-caption"], [Transition.END, "chapter-finished"]]:
+				[1.51, "lid-closed"], [1.88, "match-push"], [2.06, "handoff-box-clasp"],
+				[2.14, "handoff-small-clasp"], [2.44, "forest-reveal"], [3.13, "traveler-lifts"],
+				[3.44, "handoff-jump"], [3.62, "handoff-mid"], [3.78, "handoff-land"], [Transition.END, "chapter-finished"]]:
 			stage._process(float(checkpoint[0]) - stage.chapter_transition.elapsed)
-			if checkpoint[1] == "match-clasp":
-				var projected := stage.chapter_transition.chest_transform() * Transition.CLASP_REFLECTION
-				_check(projected.distance_to(Transition.SIZE * 0.5) < 0.1
-					and stage.arena.transform.is_equal_approx(stage.chapter_transition.chest_transform()),
-					"The clasp reaches the centre with the arena on the same camera")
-			if checkpoint[1] == "match-axis":
-				var projected := stage.chapter_transition.theatre_camera() * Transition.SCREEN_AXIS
-				_check(projected.distance_to(Transition.SIZE * 0.5) < 0.1, "The screen axis continues from the clasp position")
-			if checkpoint[1] == "chapter-caption":
+			if checkpoint[1] == "traveler-lifts":
 				_check(stage.chapter_caption.modulate.a > 0.0 and stage.chapter_caption.modulate.a < 1.0,
-					"The caption fades in while the reveal is still playing")
+					"The caption fades in while the traveler lifts the case")
+			elif checkpoint[1] == "handoff-mid":
+				preview = stage.model
+				_check_handoff(preview)
 			await _checkpoint(checkpoint[1])
-	_check(stage.chapter_view == Stage.ChapterView.PREVIEW and not stage.chapter_audio.playing,
-		"Cutscene finish and skip both land on the preview with audio stopped")
+	_check(stage.chapter_view == Stage.ChapterView.NONE and not stage.chapter_audio.playing
+		and stage.model.escort != null and stage.model.escort.traveler.x == 0.0 and stage.model.state == Model.State.PREPARE
+		and stage.model.phase < Model.BEAT and stage.model.position == stage.model.escort.traveler + Vector2(-68, 45),
+		"Cutscene finish and skip both start the escort with the same count-in")
+	_check(preview == null or stage.model == preview, "The forest model stays in place when the blend ends")
 	_check([game.position, game.phase, game.notes, game.equipped, game.lamps] == before, "The cutscene leaves the completed battle frozen")
-	_check(_button("入场") != null and _button("返回主菜单") != null and _button("下一关") == null,
-		"The reveal offers entry into chapter two or a return to the menu")
-	await _checkpoint("chapter-preview")
+	await _checkpoint("escort-start")
+
+func _check_handoff(preview: Model) -> void:
+	_check(stage.arena.visible and stage.chapter_transition.visible and not stage.arena.acting
+		and stage.chapter_transition.modulate.a > 0.0 and stage.chapter_transition.modulate.a < 1.0,
+		"The live forest draws beneath the fading cutscene without a count-in yet")
+	_check(preview.escort != null and preview.escort.traveler.x == 0.0 and preview.phase == 0.0
+		and stage.chapter_transition.landing_foot.is_equal_approx(stage.arena.projection.to_screen(preview.position)),
+		"The paper leap points at the frozen player's starting foot position")
+	var equipped := preview.equipped
+	_key(KEY_3)
+	_key(KEY_SPACE)
+	_click_at(Vector2(600, 400))
+	_check(preview.equipped == equipped and preview.notes == 0 and not stage._live(), "Gameplay input waits until the blend ends")
 
 func _play_battle() -> void:
 	var game := stage.model

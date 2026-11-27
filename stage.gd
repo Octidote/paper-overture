@@ -7,7 +7,7 @@ const TitleBackdrop = preload("res://title_backdrop.gd")
 const ImpactAudio = preload("res://impact_audio.gd")
 const Tutorial = preload("res://tutorial.gd")
 const ChapterTransition = preload("res://chapter_transition.gd")
-const ChapterTwo = preload("res://chapter_two.gd")
+const Escort = preload("res://escort_run.gd")
 const CHEST_UI = preload("res://assets/chest-interface.png")
 const OPERA_UI = preload("res://assets/opera-ui.png")
 const TITLE_WORDMARK = preload("res://assets/title-wordmark.png")
@@ -31,10 +31,10 @@ const VERMILION := Color("#862f25")
 const FOLD := Color("#ab8055a6")
 const PLAYBILL_TONE := Color(0.95, 0.94, 0.93)
 const STORY_TITLE := "第一关 · 戏箱初开"
-const CHAPTER_TWO_TITLE := "第二关 · 隔屏闻声"
+const CHAPTER_TWO_TITLE := "第二关 · 林间送箱"
 
 enum Mode { TRIAL, STORY }
-enum ChapterView { NONE, TRANSITION, PREVIEW }
+enum ChapterView { NONE, TRANSITION }
 
 var model := Model.new()
 var arena := Arena.new()
@@ -50,7 +50,7 @@ var chapter_caption := Control.new()
 var chapter_view := ChapterView.NONE
 var chapter_suspended := false
 var chapter_audio: AudioStreamPlayer
-var screen_audio: AudioStreamPlayer
+var escort_audio: AudioStreamPlayer
 var _seal_paper := _atlas_piece(OPERA_UI, VERMILION_ART)
 var _jade_paper := _atlas_piece(OPERA_UI, JADE_ART)
 var _playbill_paper := _atlas_piece(OPERA_UI, PLAYBILL_ART)
@@ -279,7 +279,7 @@ func _build_audio() -> void:
 	echo_audio = _clip("bells", -10.0)
 	lamp_audio = _clip("impact", -8.0, 2)
 	chapter_audio = _clip("chapter-transition", -3.0, 1)
-	screen_audio = _clip("wood-chain", -7.0, 1)
+	escort_audio = _clip("wood-chain", -7.0, 1)
 	add_child(impact_audio)
 
 func _drum_resume() -> void:
@@ -291,7 +291,7 @@ func _drum_resume() -> void:
 func _stop_audio() -> void:
 	drum.stop()
 	chapter_audio.stop()
-	for player in action_audio + [echo_audio, lamp_audio, screen_audio]:
+	for player in action_audio + [echo_audio, lamp_audio, escort_audio]:
 		player.stop()
 	impact_audio.stop()
 
@@ -319,24 +319,17 @@ func _new_round() -> void:
 	model.begin()
 	_begin_run()
 
-func _reset_run() -> void:
-	_stop_audio()
-	if model.chapter != null:
-		arena.use_theatre(false)
+func _reset_run(keep_transition := false) -> void:
+	if not keep_transition:
+		_stop_audio()
+	if model.escort != null:
+		arena.use_forest(false)
 		arena.position = STAGE_AT
 		arena.scale = Vector2.ONE * STAGE_SCALE
-	if chapter_view != ChapterView.NONE:
-		chapter_view = ChapterView.NONE
-		chapter_suspended = false
-		chapter_transition.hide()
-		_set_chapter_hud_visibility(1.0)
-		cover.modulate.a = 1.0
-		cover_copy.scale = Vector2.ONE
-		arena.scenery_fold = 0.0
-		arena.lamp_light = 1.0
+	if chapter_view != ChapterView.NONE and not keep_transition:
+		_clear_chapter()
 		arena.position = STAGE_AT
 		arena.scale = Vector2.ONE * STAGE_SCALE
-		arena.show()
 	model = Model.new()
 	arena.model = model
 	arena.clear_effects()
@@ -381,17 +374,17 @@ func _start_story_battle() -> void:
 	model.start_battle(Tutorial.battle_waves())
 	_begin_run()
 
-func _start_chapter_two(practice: bool) -> void:
-	_reset_run()
-	mode = Mode.STORY
-	model.chapter = ChapterTwo.new()
-	arena.use_theatre(true)
-	arena.transform = Transform2D.IDENTITY
-	if practice:
-		model.chapter.begin_practice(model)
-	else:
-		model.chapter.begin_battle(model)
+func _start_escort(from_bridge: bool) -> void:
+	_prepare_escort(from_bridge)
 	_begin_run()
+
+func _prepare_escort(from_bridge: bool, keep_transition := false) -> void:
+	_reset_run(keep_transition)
+	mode = Mode.STORY
+	model.start_escort(from_bridge)
+	arena.use_forest(true)
+	arena.transform = Transform2D.IDENTITY
+	arena.acting = false
 
 func _return_menu() -> void:
 	_reset_run()
@@ -400,15 +393,15 @@ func _return_menu() -> void:
 func _retry_result() -> void:
 	if mode == Mode.TRIAL:
 		_new_round()
-	elif model.chapter != null:
-		_start_chapter_two(model.state == Model.State.WON)
+	elif model.escort != null:
+		_start_escort(model.state == Model.State.LOST and model.escort.checkpoint)
 	elif model.state == Model.State.LOST:
 		_start_story_battle()
 	else:
 		_open_story()
 
 func _next_chapter() -> void:
-	if chapter_view != ChapterView.NONE or mode != Mode.STORY or model.chapter != null or starting_view != Model.State.WON:
+	if chapter_view != ChapterView.NONE or mode != Mode.STORY or model.escort != null or starting_view != Model.State.WON:
 		return
 	_stop_audio()
 	chapter_view = ChapterView.TRANSITION
@@ -429,41 +422,56 @@ func _set_chapter_hud_visibility(opacity: float) -> void:
 		if child is Control and child != cover:
 			child.modulate.a = opacity
 
+func _clear_chapter() -> void:
+	chapter_view = ChapterView.NONE
+	chapter_suspended = false
+	chapter_transition.hide()
+	_set_chapter_hud_visibility(1.0)
+	cover.modulate.a = 1.0
+	cover_copy.scale = Vector2.ONE
+	arena.scenery_fold = 0.0
+	arena.lamp_light = 1.0
+	arena.show()
+	queue_redraw()
+
+func _finish_chapter() -> void:
+	if model.escort == null:
+		_prepare_escort(false, true)
+	chapter_audio.stop()
+	_clear_chapter()
+	_begin_run()
+
 func _advance_chapter(delta: float) -> void:
 	if chapter_suspended:
 		return
 	chapter_transition.seek(chapter_transition.elapsed + delta)
 	var time := chapter_transition.elapsed
-	chapter_transition.modulate.a = smoothstep(ChapterTransition.FOLD_END, 0.56, time)
-	chapter_caption.modulate.a = smoothstep(ChapterTransition.TITLE_START, 3.16, time)
+	var handoff := smoothstep(ChapterTransition.HANDOFF_START, ChapterTransition.END, time)
+	chapter_transition.modulate.a = smoothstep(ChapterTransition.FOLD_END, 0.56, time) * (1.0 - handoff)
+	chapter_caption.modulate.a = smoothstep(ChapterTransition.TITLE_START, 3.48, time)
 	var paper := smoothstep(0.0, 0.38, time)
 	cover.modulate.a = 1.0 - paper
 	cover_copy.pivot_offset = STAGE_SIZE * 0.5
 	cover_copy.scale = Vector2(1.0 - paper * 0.035, 1.0 - paper * 0.24)
 	arena.scenery_fold = smoothstep(0.0, ChapterTransition.FOLD_END, time)
 	arena.lamp_light = lerpf(1.0, 0.08, smoothstep(0.08, ChapterTransition.CLOSE_END, time))
-	_set_chapter_hud_visibility(1.0 - arena.scenery_fold)
-	if time >= ChapterTransition.REVEAL_START:
+	if time >= ChapterTransition.LEAP_START and model.escort == null:
+		_prepare_escort(false, true)
+		chapter_transition.landing_foot = arena.projection.to_screen(model.position)
+		_update_hud()
+	var hud_reveal := smoothstep(3.62, ChapterTransition.END, time)
+	_set_chapter_hud_visibility(1.0 - arena.scenery_fold + hud_reveal)
+	if time >= ChapterTransition.HANDOFF_START:
+		arena.show()
+		arena.queue_redraw()
+	elif time >= ChapterTransition.REVEAL_START:
 		arena.hide()
 	else:
 		arena.transform = chapter_transition.chest_transform()
 		arena.queue_redraw()
 		queue_redraw()
 	if time >= ChapterTransition.END:
-		_show_chapter_preview()
-
-func _show_chapter_preview() -> void:
-	chapter_audio.stop()
-	chapter_view = ChapterView.PREVIEW
-	chapter_suspended = false
-	chapter_transition.seek(ChapterTransition.END)
-	chapter_transition.modulate.a = 1.0
-	chapter_caption.modulate.a = 1.0
-	_set_chapter_hud_visibility(0.0)
-	arena.hide()
-	cover.modulate.a = 1.0
-	cover_copy.scale = Vector2.ONE
-	_redraw_cover()
+		_finish_chapter()
 
 func _set_exit_confirmation(value: bool) -> void:
 	confirming_exit = value
@@ -526,15 +534,6 @@ func _redraw_cover(focus_guide := false) -> void:
 	for child in cover_copy.get_children():
 		cover_copy.remove_child(child)
 		child.queue_free()
-	if chapter_view == ChapterView.PREVIEW:
-		title_backdrop.hide()
-		title_backdrop.track_pointer = false
-		cover.show()
-		cover_copy.position = Vector2.ZERO
-		cover_copy.size = SIZE
-		cover_shade.color = Color.TRANSPARENT
-		_chapter_preview_cover()
-		return
 	var main_menu := model.state == Model.State.READY and not story_intro
 	title_backdrop.visible = main_menu
 	title_backdrop.track_pointer = main_menu and not showing_guide
@@ -579,30 +578,25 @@ func _story_intro_cover() -> void:
 	_label(cover_copy, "戏箱初开", Rect2(172, 164, 616, 70), 49, INK, true, true)
 	_rect(cover_copy, Rect2(345, 242, 270, 1), Color("#98523c69"))
 	_label(cover_copy, "今晚开箱试演，纸妖从折页里钻了出来。\n用乐器把它们赶出台，守住台心三盏灯。", Rect2(175, 255, 610, 76), 22, INK, true)
-	var start := _menu_button(cover_copy, "开始练习", Rect2(381, 349, 198, 53), _start_tutorial, true)
+	var start := _menu_button(cover_copy, "开始练习", Rect2(381, 349, 198, 53), _start_tutorial)
 	_focus_menu_button.call_deferred(start)
 
 func _build_chapter_caption() -> void:
 	chapter_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	chapter_transition.add_child(chapter_caption)
-	var heading := _label(chapter_caption, CHAPTER_TWO_TITLE, Rect2(293, 122, 664, 86), 54, PAPER, true, true)
+	var heading := _label(chapter_caption, CHAPTER_TWO_TITLE, Rect2(104, 232, 500, 82), 48, PAPER, false, true)
 	heading.add_theme_color_override("font_shadow_color", Color("#0c080a"))
 	heading.add_theme_constant_override("shadow_offset_y", 4)
-	_label(chapter_caption, "转屏借音", Rect2(485, 204, 280, 28), 17, GOLD, true)
-
-func _chapter_preview_cover() -> void:
-	var enter := _menu_button(cover_copy, "入场", Rect2(424, 692, 187, 52), _start_chapter_two.bind(true), true)
-	_menu_button(cover_copy, "返回主菜单", Rect2(636, 692, 187, 52), _return_menu)
-	_focus_menu_button.call_deferred(enter)
+	_label(chapter_caption, "护送旅人到镇门", Rect2(110, 319, 300, 30), 20, GOLD)
 
 func _pause_cover() -> void:
 	_label(cover_copy, "结束本局？" if confirming_exit else "已暂停", Rect2(268, 130, 424, 83), 48, PAPER, true, true)
 	if confirming_exit:
-		var cancel := _menu_button(cover_copy, "取消", Rect2(278, 268, 186, 50), _set_exit_confirmation.bind(false), true)
+		var cancel := _menu_button(cover_copy, "取消", Rect2(278, 268, 186, 50), _set_exit_confirmation.bind(false))
 		_menu_button(cover_copy, "结束本局", Rect2(496, 268, 186, 50), _return_menu)
 		_focus_menu_button.call_deferred(cancel)
 		return
-	var resume := _menu_button(cover_copy, "继续", Rect2(384, 235, 192, 50), _pause, true)
+	var resume := _menu_button(cover_copy, "继续", Rect2(384, 235, 192, 50), _pause)
 	_menu_button(cover_copy, "返回主菜单", Rect2(384, 297, 192, 48), _set_exit_confirmation.bind(true))
 	var guide := _button(cover_copy, "玩法说明", Rect2(350, 363, 125, 38), _toggle_guide)
 	guide.focus_mode = Control.FOCUS_ALL
@@ -610,14 +604,20 @@ func _pause_cover() -> void:
 	menu_sound.focus_mode = Control.FOCUS_ALL
 	_focus_menu_button.call_deferred(resume)
 
-func _menu_button(parent: Control, value: String, area: Rect2, callback: Callable, primary := false, keyboard_focus := true) -> Button:
+func _menu_button(parent: Control, value: String, area: Rect2, callback: Callable) -> Button:
 	var node := _button(parent, value, area, callback)
-	node.focus_mode = Control.FOCUS_ALL if keyboard_focus else Control.FOCUS_NONE
+	node.focus_mode = Control.FOCUS_ALL
 	node.add_theme_font_size_override("font_size", 22)
-	var paper := _seal_paper if primary else _jade_paper
-	node.add_theme_stylebox_override("normal", _paper_skin(paper, Color.WHITE))
-	node.add_theme_stylebox_override("hover", _paper_skin(paper, Color(1.18, 1.14, 1.10)))
-	node.add_theme_stylebox_override("pressed", _paper_skin(paper, Color(0.83, 0.80, 0.77), true))
+	var press_tone := Color(0.83, 0.80, 0.77)
+	var jade_press := _paper_skin(_jade_paper, press_tone, true)
+	var seal_press := _paper_skin(_seal_paper, press_tone, true)
+	node.add_theme_stylebox_override("normal", _paper_skin(_jade_paper, Color.WHITE))
+	node.add_theme_stylebox_override("hover", _paper_skin(_seal_paper, Color(1.18, 1.14, 1.10)))
+	node.add_theme_stylebox_override("pressed", jade_press)
+	node.add_theme_stylebox_override("hover_pressed", seal_press)
+	# Momentary clicks also use the pressed style while the pointer is over the button.
+	node.mouse_entered.connect(node.add_theme_stylebox_override.bind("pressed", seal_press))
+	node.mouse_exited.connect(node.add_theme_stylebox_override.bind("pressed", jade_press))
 	var focus := StyleBoxFlat.new()
 	focus.set_corner_radius_all(6)
 	focus.draw_center = false
@@ -625,7 +625,7 @@ func _menu_button(parent: Control, value: String, area: Rect2, callback: Callabl
 	focus.border_color = COPPER
 	node.add_theme_stylebox_override("focus", focus)
 	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
-		node.add_theme_color_override(state, Color("#ffedcf") if primary else PAPER)
+		node.add_theme_color_override(state, PAPER)
 	return node
 
 func _title_cover(focus_guide: bool) -> void:
@@ -640,7 +640,7 @@ func _title_cover(focus_guide: bool) -> void:
 	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cover_copy.add_child(title)
 	_label(cover_copy, "踩准鼓点，把纸怪推出戏台。\n用琵琶、唢呐和编钟守住三盏灯。", Rect2(81, 362, 495, 78), 21, Color("#dfd2b9"))
-	var start := _menu_button(cover_copy, "剧情模式", Rect2(81, 460, 246, 48), _open_story, true)
+	var start := _menu_button(cover_copy, "剧情模式", Rect2(81, 460, 246, 48), _open_story)
 	var trial := _menu_button(cover_copy, "守台试炼", Rect2(81, 515, 246, 48), _new_round)
 	var guide := _menu_button(cover_copy, "玩法说明", Rect2(81, 570, 246, 48), _toggle_guide)
 	menu_sound = _menu_button(cover_copy, "声音关" if muted else "声音开", Rect2(81, 625, 246, 48), _toggle_sound)
@@ -662,31 +662,37 @@ func _focus_menu_button(button: Variant) -> void:
 func _result_cover() -> void:
 	var won := model.state == Model.State.WON
 	var story := mode == Mode.STORY
-	var second := model.chapter != null
+	var second := model.escort != null
 	var accent := VERMILION if won else Color("#6c402d")
 	_paper_sheet(cover_copy, Rect2(134, 85, 692, 378))
 	_fold_corner(cover_copy, Vector2(822, 89), 23.0, FOLD)
-	_label(cover_copy, "守台成功" if won else "灯火全灭", Rect2(155, 107, 650, 79), 46, INK, true, true)
+	var title := ("护送成功" if won else "旅人遇险") if second else ("守台成功" if won else "灯火全灭")
+	_label(cover_copy, title, Rect2(155, 107, 650, 79), 46, INK, true, true)
 	if story and won:
-		var line := "屏后再无纸妖应声，台心灯火尚明。" if second else "纸妖退回戏箱，这一场守住了。"
+		var line := "旅人拎着戏箱，平安进了镇。" if second else "纸妖退回戏箱，这一场守住了。"
 		_label(cover_copy, line, Rect2(160, 177, 640, 29), 19, INK, true)
+	elif second and model.escort.checkpoint:
+		_label(cover_copy, "可从溪桥后的石灯旁继续。", Rect2(160, 177, 640, 29), 19, INK, true)
 	_rect(cover_copy, Rect2(197, 211, 566, 1.0), Color("#97513971"))
 	var rate := roundi(100.0 * model.clean_notes / maxi(1, model.notes))
 	var stats := [["灯火", "%d/3" % model.lamps], ["踩拍率", "%d%%" % rate], ["合奏", str(model.ensembles)], ["最大连撞", str(model.best_chain)]]
+	if second:
+		stats = [["护符", "%d/3" % model.escort.charms], ["踩拍率", "%d%%" % rate],
+			["拦下袭击", str(model.escort.interrupted)], ["护圈挡伤", str(model.escort.shields_used)]]
 	for index in range(stats.size()):
 		var area := Rect2(166 + index * 160, 229, 148, 100)
 		_label(cover_copy, stats[index][1], Rect2(area.position + Vector2(0, 10), Vector2(148, 52)), 30, accent, true, true)
 		_label(cover_copy, stats[index][0], Rect2(area.position + Vector2(0, 65), Vector2(148, 24)), 15, INK, true, true)
 	var retry_text := ("重玩第一关" if won else "重试实战") if story else "再来一局"
 	if second:
-		retry_text = "重玩第二关" if won else "重试第二关"
+		retry_text = "重玩第二关" if won else ("从桥后重试" if model.escort.checkpoint else "重试第二关")
 	if story and won and not second:
-		var next := _menu_button(cover_copy, "下一关", Rect2(390, 350, 180, 51), _next_chapter, true)
+		var next := _menu_button(cover_copy, "下一关", Rect2(390, 350, 180, 51), _next_chapter)
 		_menu_button(cover_copy, retry_text, Rect2(205, 350, 170, 51), _retry_result)
 		_menu_button(cover_copy, "返回主菜单", Rect2(585, 350, 170, 51), _return_menu)
 		_focus_menu_button.call_deferred(next)
 		return
-	var retry := _menu_button(cover_copy, retry_text, Rect2(279, 359, 192, 51), _retry_result, true)
+	var retry := _menu_button(cover_copy, retry_text, Rect2(279, 359, 192, 51), _retry_result)
 	_menu_button(cover_copy, "返回主菜单", Rect2(489, 359, 192, 51), _return_menu)
 	_focus_menu_button.call_deferred(retry)
 
@@ -730,20 +736,25 @@ func _guide_cover() -> void:
 	_label(body, "玩法说明", Rect2(100, 54, 760, 68), 37, INK, true, true)
 	_rect(body, Rect2(147, 121, 666, 1.0), Color("#97513971"))
 	var text := "用 WASD 或方向键移动，鼠标左键出招。\n按 1–3 或点击木牌切换乐器，按 Esc 暂停。\n铜珠亮起时出招更强，连续三次踩准触发合奏。\n把纸怪往台沿推，守住台心灯火。\n清场后若还有下一波，按 1–3 或点击折页选强化。"
+	if model.escort != null:
+		text = "用 WASD 或方向键移动，左键出招，按 1–3 切乐器。\n用音浪打断纸鸦俯冲，或踩拍敲钟给旅人护圈。\n纸獾开始蓄势时，用唢呐或踩拍出招打断。\n打断藤索上的绳结，旅人会继续赶路。\n护送旅人进镇，过桥后可从石灯旁重试。"
 	_label(body, text, Rect2(121, 140, 718, 210), 21, INK, true)
-	var back := _menu_button(body, "返回", Rect2(402, 398, 156, 48), _toggle_guide, true)
+	var back := _menu_button(body, "返回", Rect2(402, 398, 156, 48), _toggle_guide)
 	_focus_menu_button.call_deferred(back)
 
 func _update_hud() -> void:
 	var wave_info := model.wave_data()
 	var learning := tutorial != null
-	var second := model.chapter != null
+	var second := model.escort != null
 	wave_heading.visible = not story_intro
 	wave_heading.text = CHAPTER_TWO_TITLE if second else STORY_TITLE if learning else wave_info.title
 	wave_counter.visible = not story_intro and not learning and not second
 	wave_counter.text = "%d/%d" % [model.wave + 1, model.wave_count()]
 	lamp_label.text = "灯火  %d/3%s" % [model.lamps, "  ·  护灯" if model.shield else ""]
 	score_label.text = "分数  %04d" % model.score
+	if second:
+		lamp_label.text = "护符  %d/3%s" % [model.escort.charms, "  ·  护圈" if model.time < model.escort.shield_until else ""]
+		score_label.text = "行程  %d%%" % floori(100.0 * model.escort.traveler.x / Escort.GATE)
 	lamp_label.visible = not story_intro and not learning and not model.practicing
 	score_label.visible = not story_intro and not learning and not model.practicing
 	hints.text = wave_info.hint
@@ -754,7 +765,7 @@ func _update_hud() -> void:
 		lesson_heading.text = "%d/%d · %s" % [tutorial.step + 1, Tutorial.STEPS.size(), Tutorial.STEP_TITLES[tutorial.step]]
 		lesson_instruction.text = Tutorial.STEPS[tutorial.step]
 	elif lesson_sign.visible and second:
-		_update_screen_sign()
+		_update_escort_sign()
 	arena.show_practice_marker = live and learning and tutorial.step == Tutorial.Step.MOVE
 	for index in range(transfer.size()):
 		var card := transfer[index]
@@ -770,26 +781,26 @@ func _update_hud() -> void:
 	feedback_label.text = feedback if model.time < feedback_end else ""
 	hud.queue_redraw()
 
-func _update_screen_sign() -> void:
-	var chapter := model.chapter
-	var facing := "左" if chapter.side < 0 else "右"
-	if chapter.training:
-		lesson_heading.text = "试音 · 屏向%s" % facing
-		if chapter.practice_clear_at < INF:
-			lesson_instruction.text = "借音成功，准备守灯。"
-		elif chapter.side < 0:
-			lesson_instruction.text = "铜珠亮起时，用琵琶或唢呐打铜轴。"
-		else:
-			lesson_instruction.text = "打接音符，把右侧纸妖推出台。"
-		return
-	lesson_heading.text = "屏向%s · 纸妖 %d/4" % [facing, chapter.shadows_cleared(model.monsters)]
-	var warning := chapter.warning_side(model.phase, Model.PREP, Model.BEAT)
-	if warning != 0 and chapter.warning_active(model.monsters):
-		lesson_instruction.text = "纸妖将换到%s侧。" % ("左" if warning < 0 else "右")
+func _update_escort_sign() -> void:
+	var escort := model.escort
+	var x := escort.traveler.x
+	lesson_heading.text = "松径" if x < Escort.BRIDGE_START else ("溪桥" if x < Escort.CHECKPOINT else "镇外")
+	if not escort.blocked.is_empty():
+		lesson_instruction.text = escort.blocked
+	elif model.time < escort.checkpoint_at + 1.8:
+		lesson_instruction.text = "已过溪桥，可从石灯旁重试。"
 	elif model.state == Model.State.PREPARE:
-		lesson_instruction.text = "守住三盏灯，把屏后的纸妖借音推出台。"
+		lesson_instruction.text = "护送旅人进镇。踩拍敲钟可为他挡伤。"
 	else:
-		lesson_instruction.text = "踩拍打铜轴换向，打接音符借音。"
+		lesson_instruction.text = "旅人正在赶路 · 留意落点与前路"
+		for threat in escort.threats.values():
+			if threat.motion == Escort.Motion.WARN and threat.kind == Escort.Kind.CROW:
+				lesson_instruction.text = "纸鸦将俯冲 · 出招打断或踩拍敲钟"
+				break
+			if threat.motion == Escort.Motion.WARN and threat.kind == Escort.Kind.BADGER:
+				lesson_instruction.text = "纸獾蓄势 · 用唢呐或踩拍出招打断"
+		if escort.knot_owner != 0:
+			lesson_instruction.text = "前方有藤索 · 瞄准绳结出招"
 
 func _arena_state_changed() -> void:
 	starting_view = model.state
@@ -813,8 +824,9 @@ func _process(delta: float) -> void:
 		while accumulator >= Model.STEP and _live():
 			model.tick(Model.STEP, Vector2(horizontal, vertical))
 			accumulator -= Model.STEP
-		arena.cursor = arena.projection.to_world(arena.get_local_mouse_position())
-		arena.show_cursor = Model.FIELD.has_point(arena.cursor)
+		arena.follow_traveler()
+		arena.cursor = arena.aim_point(arena.get_local_mouse_position())
+		arena.show_cursor = arena.projection.field.has_point(arena.cursor)
 		if arena.show_cursor and arena.cursor.distance_to(model.position) > 1.0:
 			model.aim = model.position.direction_to(arena.cursor)
 	var ending_wave := starting_view != model.state and model.state in [Model.State.CHOOSE, Model.State.WON, Model.State.LOST]
@@ -832,8 +844,8 @@ func _process(delta: float) -> void:
 			tutorial.observe(model)
 		for event in model.events:
 			arena.push_event(event)
-			if event.kind in ["screen_turn", "screen_miss", "screen_borrow"]:
-				_screen_contact_feedback(event.kind)
+			if event.kind in ["escort_cut", "escort_guard", "escort_block", "escort_hurt", "escort_brace", "escort_interrupt", "escort_checkpoint"]:
+				_escort_feedback(event.kind)
 			if not muted:
 				if event.kind == "echo":
 					echo_audio.play()
@@ -847,8 +859,6 @@ func _process(delta: float) -> void:
 				_start_story_battle()
 			elif tutorial.step != previous_step:
 				feedback = ""
-		elif model.chapter != null and model.chapter.training and model.time >= model.chapter.practice_clear_at:
-			_start_chapter_two(false)
 	if model.state != starting_view and (not ending_wave or not arena.has_falling()):
 		_arena_state_changed()
 	arena.acting = _live()
@@ -859,20 +869,32 @@ func _process(delta: float) -> void:
 	queue_redraw()
 	arena.queue_redraw()
 
-func _screen_contact_feedback(kind: String) -> void:
+func _escort_feedback(kind: String) -> void:
 	match kind:
-		"screen_turn":
-			feedback = "已换向"
-			screen_audio.pitch_scale = 1.37
-		"screen_miss":
-			feedback = "偏拍"
-			screen_audio.pitch_scale = 0.64
-		"screen_borrow":
-			feedback = "借音"
-			screen_audio.pitch_scale = 1.04
+		"escort_guard":
+			feedback = "护圈"
+			escort_audio.pitch_scale = 1.45
+		"escort_block":
+			feedback = "挡住"
+			escort_audio.pitch_scale = 1.23
+		"escort_hurt":
+			feedback = "护符碎裂"
+			escort_audio.pitch_scale = 0.62
+		"escort_brace":
+			feedback = "蓄势抗推"
+			escort_audio.pitch_scale = 0.73
+		"escort_checkpoint":
+			feedback = "已过桥"
+			escort_audio.pitch_scale = 1.63
+		"escort_cut":
+			feedback = "藤索已断"
+			escort_audio.pitch_scale = 1.23
+		"escort_interrupt":
+			feedback = "打断"
+			escort_audio.pitch_scale = 0.98
 	feedback_end = model.time + 0.57
 	if not muted:
-		screen_audio.play()
+		escort_audio.play()
 
 func _attack(direction: Vector2) -> void:
 	var late := clampf((Time.get_ticks_usec() - last_tick_usec) / 1000000.0, 0.0, 0.025)
@@ -889,10 +911,7 @@ func _attack(direction: Vector2) -> void:
 func _input(event: InputEvent) -> void:
 	if chapter_view == ChapterView.TRANSITION:
 		if not chapter_suspended and event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_ESCAPE:
-			_show_chapter_preview()
-		get_viewport().set_input_as_handled()
-		return
-	if chapter_view == ChapterView.PREVIEW and event is InputEventKey and event.echo:
+			_finish_chapter()
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -919,8 +938,8 @@ func _input(event: InputEvent) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if _live() and event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var local := (arena.make_input_local(event) as InputEventMouseButton).position
-		var world := arena.projection.to_world(local)
-		var on_stage := Model.FIELD.has_point(world) if model.chapter != null else Rect2(Vector2.ZERO, STAGE_SIZE).has_point(local)
+		var world := arena.aim_point(local)
+		var on_stage := arena.projection.field.has_point(world) if model.escort != null else Rect2(Vector2.ZERO, STAGE_SIZE).has_point(local)
 		if on_stage:
 			_attack(world - model.position)
 
