@@ -217,11 +217,12 @@ func _play_transition() -> void:
 	else:
 		for checkpoint in [[0.2, "folding"], [0.95, "lid-edge"], [1.19, "lid-lowering"],
 				[1.51, "lid-closed"], [1.88, "match-push"], [2.06, "handoff-box-clasp"],
-				[2.14, "handoff-small-clasp"], [2.32, "case-grounded"], [2.48, "case-rising"],
-				[2.70, "case-gripped"], [2.88, "case-lifting"], [3.13, "traveler-lifts"],
-				[3.44, "handoff-jump"], [3.62, "handoff-mid"], [3.78, "handoff-land"], [Transition.END, "chapter-finished"]]:
+				[2.14, "handoff-small-clasp"], [2.32, "case-long-grounded"], [2.48, "case-long-rising"],
+				[2.64, "case-grip-approach"], [2.72, "case-grip-closed"], [2.88, "case-grip-lifting"],
+				[3.13, "case-long-carried"], [3.23, "case-grip-swing"], [3.44, "handoff-jump"],
+				[3.62, "handoff-mid"], [3.78, "handoff-land"], [Transition.END, "chapter-finished"]]:
 			stage._process(float(checkpoint[0]) - stage.chapter_transition.elapsed)
-			if checkpoint[1] == "traveler-lifts":
+			if checkpoint[1] == "case-long-carried":
 				_check(stage.chapter_caption.modulate.a > 0.0 and stage.chapter_caption.modulate.a < 1.0,
 					"The caption fades in while the traveler lifts the case")
 			elif checkpoint[1] == "handoff-mid":
@@ -244,16 +245,36 @@ func _check_lift_motion() -> void:
 	var rising := cut._lift_pose()
 	cut.seek(Transition.STAND_END)
 	var upright := cut._lift_pose()
-	_check(is_equal_approx(grounded.lean, deg_to_rad(55.0)) and rising.lean < grounded.lean and rising.lean > 0.0
+	_check(is_equal_approx(grounded.lean, PI / 2.0) and rising.lean < grounded.lean and rising.lean > 0.0
 		and grounded.base == rising.base and rising.base.is_equal_approx(upright.base),
-		"The case rotates to upright around a planted bottom edge")
+		"The case rotates a quarter turn around a planted bottom edge")
+	var lower := Vector3(0, 0, Transition.CASE_DEPTH)
+	var upper := lower + Vector3(0, Transition.CASE_LENGTH, 0)
+	var flat_edge := cut._case_point(upper, grounded.lean) - cut._case_point(lower, grounded.lean)
+	var upright_edge := cut._case_point(upper, upright.lean) - cut._case_point(lower, upright.lean)
+	var upper_right := upper + Vector3(Transition.CASE_WIDTH, 0, 0)
+	var short_edge := cut._case_point(upper_right, upright.lean) - cut._case_point(upper, upright.lean)
+	_check(absf(flat_edge.x) > 3.0 * absf(flat_edge.y) and upright_edge.is_equal_approx(Vector2(0, -194))
+		and short_edge.is_equal_approx(Vector2(78, 0)), "The long edge turns vertical and the upright face is 78 by 194")
 	_check((upright.base + cut._case_point(Transition.CASE_GRIP, 0.0)).is_equal_approx(upright.hand),
 		"The grip meets the hand before the case leaves the ground")
+	cut.seek(lerpf(Transition.STAND_END, Transition.GRIP_SETTLE, 0.5))
+	var gripped := cut._lift_pose()
+	_check(gripped.lift == 0.0 and gripped.base.is_equal_approx(gripped.ground),
+		"The case sits on the ground for the grip before pickup starts")
 	cut.seek(Transition.PICKUP_END)
 	var carried := cut._lift_pose()
 	_check(carried.base.y < upright.base.y and carried.ground == grounded.ground and carried.lift == 1.0
 		and (carried.base + cut._case_point(Transition.CASE_GRIP, carried.lean).rotated(carried.swing)).is_equal_approx(carried.hand),
 		"The case lifts away from its ground shadow and swings around the grip")
+	var front_foot := Vector3(Transition.CASE_WIDTH * 0.5, 0, 0)
+	var carried_foot: Vector2 = carried.base + cut._case_point(front_foot, carried.lean).rotated(carried.swing)
+	_check(carried_foot.y < Transition.SIZE.y - 20.0, "The carried case stays fully inside the frame")
+	cut.seek(3.23)
+	var swinging := cut._lift_pose()
+	var swing_grip: Vector2 = swinging.base + cut._case_point(Transition.CASE_GRIP, swinging.lean).rotated(swinging.swing)
+	_check(not is_zero_approx(swinging.swing) and swing_grip.is_equal_approx(swinging.hand),
+		"The swinging handle stays fixed at the grip point")
 	cut.free()
 
 func _check_handoff(preview: Model) -> void:

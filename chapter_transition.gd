@@ -12,6 +12,7 @@ const REVEAL_START := 2.08
 const MATCH_END := 2.24
 const STAND_START := 2.32
 const STAND_END := 2.70
+const GRIP_SETTLE := 2.74
 const PICKUP_END := 3.10
 const TITLE_START := 2.98
 const LEAP_START := 3.15
@@ -25,11 +26,19 @@ const CLASP_REFLECTION := FRONT + Vector2(0, 26.5)
 
 const MATCH_ZOOM := 2.45
 const CHEST_SOURCE := Vector2(1672, 941)
-const CASE_HALF_WIDTH := 97.0
-const CASE_HEIGHT := 78.0
+const CASE_LENGTH := 194.0
+const CASE_WIDTH := 78.0
 const CASE_DEPTH := 38.0
-const CASE_GRIP := Vector3(0, 106, 14)
-const CASE_CLASP := Vector3(0, 56, 0)
+const CASE_GRIP := Vector3(0, CASE_LENGTH + 28.0, 14)
+const CASE_CLASP := Vector3(-19, CASE_LENGTH * 0.5, 0)
+const GROUND_DEPTH := Vector2(-0.86, -0.24)
+const LIFT_HAND := Vector2(875, 600)
+const GRIP_FINGERS: Array[Vector2] = [
+	Vector2(854, 615), Vector2(858, 598), Vector2(862, 589), Vector2(867, 585),
+	Vector2(873, 583), Vector2(878, 587), Vector2(883, 583), Vector2(890, 584),
+	Vector2(895, 588), Vector2(899, 589), Vector2(901, 599), Vector2(901, 612),
+	Vector2(896, 620), Vector2(887, 626), Vector2(873, 628), Vector2(861, 624),
+]
 
 
 var stage_at := Vector2.ZERO
@@ -189,36 +198,58 @@ func _draw_lift() -> void:
 	draw_texture_rect(LIFT, Rect2(view * plate.position, plate.size * zoom), false, Color(1, 1, 1, light))
 	var shadow_alpha: float = light * (1.0 - pose.lift)
 	if shadow_alpha > 0.0:
-		draw_set_transform_matrix(view * Transform2D(0.0, Vector2(1, 0.14), 0.0, pose.ground + Vector2(5, 2)))
-		draw_circle(Vector2.ZERO, 106.0, Color(0.045, 0.036, 0.038, 0.27 * shadow_alpha), true, -1.0, true)
-		draw_set_transform_matrix(view * Transform2D(0.0, Vector2(1, 0.055), 0.0, pose.ground))
-		draw_circle(Vector2.ZERO, 99.0, Color(0.033, 0.031, 0.031, 0.55 * shadow_alpha), true, -1.0, true)
+		var reach := CASE_LENGTH * sin(pose.lean)
+		var sole := CASE_DEPTH * cos(pose.lean)
+		var shadow_center: Vector2 = pose.ground + GROUND_DEPTH * (reach - sole) * 0.5
+		var span := CASE_WIDTH * 0.56 + (reach + sole) * GROUND_DEPTH.length() * 0.49
+		var shadow_angle := GROUND_DEPTH.angle() + PI
+		draw_set_transform_matrix(view * Transform2D(shadow_angle, Vector2(span + 5.0, 13), 0.0, shadow_center))
+		draw_circle(Vector2.ZERO, 1.0, Color(0.045, 0.036, 0.038, 0.27 * shadow_alpha), true, -1.0, true)
+		draw_set_transform_matrix(view * Transform2D(shadow_angle, Vector2(span, 8), 0.0, shadow_center))
+		draw_circle(Vector2.ZERO, 1.0, Color(0.033, 0.031, 0.031, 0.55 * shadow_alpha), true, -1.0, true)
+		draw_set_transform_matrix(view * Transform2D(0.0, Vector2(CASE_WIDTH * 0.52, 4), 0.0, pose.ground))
+		draw_circle(Vector2.ZERO, 1.0, Color(0.031, 0.026, 0.027, 0.58 * shadow_alpha), true, -1.0, true)
 	draw_set_transform_matrix(view * Transform2D(pose.swing, pose.base))
 	_draw_case(pose.lean, light)
 	draw_set_transform(Vector2.ZERO)
+	if elapsed >= 2.60:
+		_draw_gripping_fingers(plate, view)
 	if elapsed < MATCH_END:
 		_draw_match_light(focus)
 	if elapsed >= LEAP_START:
-		_draw_paper_leap(view * (pose.base + _case_point(CASE_GRIP, pose.lean).rotated(pose.swing)))
+		var lip := Vector3(-CASE_WIDTH * 0.5, CASE_LENGTH - 30.0, 0)
+		_draw_paper_leap(view * (pose.base + _case_point(lip, pose.lean).rotated(pose.swing)))
 
 func _lift_pose() -> Dictionary:
-	var lean := deg_to_rad(55.0) * (1.0 - smoothstep(STAND_START, STAND_END, elapsed))
-	var lift := smoothstep(STAND_END, PICKUP_END, elapsed)
+	var lean := PI * 0.5 * (1.0 - smoothstep(STAND_START, STAND_END, elapsed))
+	var lift := smoothstep(GRIP_SETTLE, PICKUP_END, elapsed)
 	var step := smoothstep(3.17, END, elapsed)
 	var swing := 0.043 * sin(smoothstep(3.04, 3.55, elapsed) * TAU)
 	var inset := Vector2(47, 55)
 	var plate := Rect2(-inset, SIZE + inset * 2)
-	var fist_on_plate := plate.size * Vector2(0.545, 0.604)
+	var fist_on_plate := plate.size * LIFT_HAND / LIFT.get_size()
 	var ground := plate.position + fist_on_plate + Vector2(0, 38) - _case_point(CASE_GRIP, 0.0)
 	plate.position += Vector2(-21.0 * step, 38.0 * (1.0 - lift))
 	var hand := plate.position + fist_on_plate
-	# Start on the bottom edge, then change the pivot to the grip when it reaches the hand.
+	# Roll around the short edge on the ground, then pivot around the grip in the hand.
 	var base := ground if elapsed < STAND_END else hand - _case_point(CASE_GRIP, lean).rotated(swing)
 	return {"plate": plate, "hand": hand, "ground": ground, "base": base, "lean": lean, "lift": lift, "swing": swing}
 
+func _draw_gripping_fingers(plate: Rect2, view: Transform2D) -> void:
+	# Sample the same illustration over the handle, where the curled fingers face the camera.
+	var points := PackedVector2Array()
+	var uvs := PackedVector2Array()
+	var source_size := LIFT.get_size()
+	for finger in GRIP_FINGERS:
+		var uv := finger / source_size
+		uvs.append(uv)
+		points.append(view * (plate.position + plate.size * uv))
+	draw_polygon(points, PackedColorArray([Color.WHITE]), uvs, LIFT)
+
 func _case_point(point: Vector3, lean: float) -> Vector2:
-	var depth_and_height := Vector2(point.z, point.y).rotated(lean)
-	return Vector2(point.x + depth_and_height.x * 0.43, -depth_and_height.y - depth_and_height.x * 0.32)
+	# The lower rear short edge stays at the origin for the entire tilt.
+	var depth_and_height := Vector2(point.z - CASE_DEPTH, point.y).rotated(-lean)
+	return Vector2(point.x, -depth_and_height.y) + GROUND_DEPTH * depth_and_height.x
 
 func _case_points(points: Array[Vector3], lean: float) -> PackedVector2Array:
 	var projected := PackedVector2Array()
@@ -227,27 +258,36 @@ func _case_points(points: Array[Vector3], lean: float) -> PackedVector2Array:
 	return projected
 
 func _draw_case(lean: float, opacity: float) -> void:
-	var left := Vector3(-CASE_HALF_WIDTH, CASE_HEIGHT, 0)
-	var right := Vector3(CASE_HALF_WIDTH, CASE_HEIGHT, 0)
-	var foot_left := Vector3(left.x, 0, 0)
-	var foot_right := Vector3(right.x, 0, 0)
+	var foot_left := Vector3(-CASE_WIDTH * 0.5, 0, 0)
+	var foot_right := Vector3(CASE_WIDTH * 0.5, 0, 0)
+	var length := Vector3(0, CASE_LENGTH, 0)
+	var left := foot_left + length
+	var right := foot_right + length
 	var depth := Vector3(0, 0, CASE_DEPTH)
-	var top := _case_points([left + depth, right + depth, right, left], lean)
-	var side := _case_points([right, right + depth, foot_right + depth, foot_right], lean)
-	var front := _case_points([left, right, foot_right, foot_left], lean)
+	var side := _case_points([foot_left + depth, left + depth, left, foot_left], lean)
+	var front := _case_points([foot_left, left, right, foot_right], lean)
 	_textured_quad(side, CHEST, Rect2(309, 246, 320, 154), CHEST_SOURCE, Color(Color("#8a6458"), opacity))
-	_textured_quad(top, CHEST, Rect2(267, 239, 1140, 145), CHEST_SOURCE, Color(Color("#c6a78a"), opacity))
+	var end_depth: float = (_case_point(depth, lean) - _case_point(Vector3.ZERO, lean)).y
+	var outlines: Array[PackedVector2Array] = [side, front]
+	if absf(end_depth) > 0.5:
+		var end_offset := length if end_depth < 0.0 else Vector3.ZERO
+		var end_face := _case_points([foot_left + end_offset, foot_right + end_offset,
+			foot_right + end_offset + depth, foot_left + end_offset + depth], lean)
+		_textured_quad(end_face, CHEST, Rect2(267, 239, 1140, 145), CHEST_SOURCE, Color(Color("#c6a78a"), opacity))
+		outlines.append(end_face)
 	_textured_quad(front, CHEST, Rect2(82, 648, 1510, 120), CHEST_SOURCE, Color(Color("#dec3a0"), opacity))
-	for edge in [top, side, front]:
+	for edge in outlines:
 		var outline: PackedVector2Array = edge.duplicate()
 		outline.append(outline[0])
 		draw_polyline(outline, Color(Color("#302422"), opacity), 2.8, true)
 	draw_line(front[0].lerp(front[3], 0.22), front[1].lerp(front[2], 0.22), Color(BRASS, opacity), 2.1, true)
-	var handle := _case_points([Vector3(-27, 78, 14), Vector3(-24, 99, 14), Vector3(-14, 106, 14),
-		Vector3(14, 106, 14), Vector3(24, 99, 14), Vector3(27, 78, 14)], lean)
+	var handle := _case_points([CASE_GRIP + Vector3(-27, -28, 0), CASE_GRIP + Vector3(-24, -7, 0),
+		CASE_GRIP + Vector3(-14, 0, 0), CASE_GRIP + Vector3(14, 0, 0),
+		CASE_GRIP + Vector3(24, -7, 0), CASE_GRIP + Vector3(27, -28, 0)], lean)
 	draw_polyline(handle, Color(Color("#241914"), opacity), 7.5, true)
 	draw_polyline(handle, Color(BRASS, opacity), 2.7, true)
-	var lock := _case_points([Vector3(-8, 67, 0), Vector3(8, 67, 0), Vector3(8, 48, 0), Vector3(-8, 48, 0)], lean)
+	var lock := _case_points([CASE_CLASP + Vector3(-10, 8, 0), CASE_CLASP + Vector3(9, 8, 0),
+		CASE_CLASP + Vector3(9, -8, 0), CASE_CLASP + Vector3(-10, -8, 0)], lean)
 	draw_colored_polygon(lock, Color(BRASS, opacity))
 	draw_circle(_case_point(CASE_CLASP, lean), 2.6, Color(Color("#3c291e"), opacity), true, -1.0, true)
 
@@ -256,11 +296,10 @@ func _draw_match_light(at: Vector2) -> void:
 	draw_circle(at, 13.0, Color(BRASS, 0.11 * shine), true, -1.0, true)
 	draw_circle(at, 4.5, Color(BRASS, 0.72 * shine), true, -1.0, true)
 
-func _draw_paper_leap(handle: Vector2) -> void:
+func _draw_paper_leap(source_foot: Vector2) -> void:
 	var glide := smoothstep(LEAP_START, 3.73, elapsed)
 	if glide <= 0.0:
 		return
-	var source_foot := handle + Vector2(-65, 78)
 	var foot := _leap_foot(source_foot, glide)
 	var angle := lerpf(-0.30, 0.0, glide)
 	var scale_at_foot := lerpf(1.0, 0.82, glide)
