@@ -5,12 +5,14 @@ const Stage = preload("res://stage.gd")
 const Tutorial = preload("res://tutorial.gd")
 const SCENE = preload("res://stage.tscn")
 const Transition = preload("res://chapter_transition.gd")
+const Dialogue = preload("res://chapter_dialogue.gd")
 
 var stage: Stage
 var failures := 0
 var capture := "--capture" in OS.get_cmdline_user_args()
 var sound := "--sound" in OS.get_cmdline_user_args()
 var skip := "--skip-transition" in OS.get_cmdline_user_args()
+var skip_dialogue := "--skip-dialogue" in OS.get_cmdline_user_args()
 var late_skip := "--late-skip-transition" in OS.get_cmdline_user_args()
 var real_time := "--real-time" in OS.get_cmdline_user_args()
 
@@ -138,6 +140,9 @@ func _run() -> void:
 	await _checkpoint("result")
 	await _play_transition()
 	_check(stage.model.escort != null and stage.model.state == Model.State.PREPARE, "Completing chapter one leads to the escort count-in")
+	_ticks(265)
+	_check(stage.model.state == Model.State.FIGHT and stage.model.escort.traveler.x > 0.0 and not stage.lesson_sign.visible,
+		"The traveler moves after the count-in and the quiet path has no instruction sign")
 	_key(KEY_ESCAPE)
 	_click(_button("返回主菜单"))
 	_click(_button("结束本局"))
@@ -233,52 +238,110 @@ func _play_transition() -> void:
 	_ticks(1)
 	_check(stage.chapter_transition.elapsed > stamp and not stage.chapter_audio.stream_paused, "Focus gain resumes the cutscene")
 	var preview: Model
-	if late_skip:
-		stage._process(3.62 - stage.chapter_transition.elapsed)
-		preview = stage.model
-		_check_handoff(preview)
-		stage._lose_focus()
-		_ticks(20)
+	if skip:
 		_key(KEY_ESCAPE)
-		_check(is_equal_approx(stage.chapter_transition.elapsed, 3.62) and stage.chapter_suspended,
-			"The scene blend and skip both wait while focus is lost")
-		_check(not sound or stage.chapter_audio.stream_paused, "Audio waits for focus during the scene blend")
-		stage._gain_focus()
-		_key(KEY_ESCAPE)
-	elif skip:
-		_key(KEY_ESCAPE)
-	elif real_time:
-		var remaining := Transition.END - stage.chapter_transition.elapsed
-		var started := Time.get_ticks_msec()
-		stage.set_process(true)
-		while stage.chapter_view == Stage.ChapterView.TRANSITION and Time.get_ticks_msec() - started < 5600:
-			await process_frame
-		stage.set_process(false)
-		var seconds := (Time.get_ticks_msec() - started) / 1000.0
-		_check(absf(seconds - remaining) <= 0.25, "The cutscene reaches the count-in in real time")
-		print("Live cutscene playback: ", seconds, " seconds after focus tests")
 	else:
-		for checkpoint in [[0.2, "folding"], [0.95, "lid-edge"], [1.19, "lid-lowering"],
-				[1.51, "lid-closed"], [1.88, "match-push"], [2.06, "handoff-box-clasp"],
-				[2.14, "handoff-small-clasp"], [2.32, "case-long-grounded"], [2.48, "case-long-rising"],
-				[2.64, "case-grip-approach"], [2.72, "case-grip-closed"], [2.88, "case-grip-lifting"],
-				[3.13, "case-long-carried"], [3.23, "case-grip-swing"], [3.44, "handoff-jump"],
-				[3.62, "handoff-mid"], [3.78, "handoff-land"], [Transition.END, "chapter-finished"]]:
-			stage._process(float(checkpoint[0]) - stage.chapter_transition.elapsed)
-			if checkpoint[1] == "case-long-carried":
-				_check(stage.chapter_caption.modulate.a > 0.0 and stage.chapter_caption.modulate.a < 1.0,
-					"The caption fades in while the traveler lifts the case")
-			elif checkpoint[1] == "handoff-mid":
+		await _reach_dialogue()
+		if skip_dialogue:
+			stage._process(Dialogue.FADE_TIME + 0.02)
+			_check(stage.chapter_dialogue.visible and stage.chapter_dialogue.page == 0, "Esc can skip an open dialogue page")
+			_key(KEY_ESCAPE)
+		else:
+			await _read_dialogue()
+			if late_skip:
+				stage._process(3.62 - stage.chapter_transition.elapsed)
 				preview = stage.model
 				_check_handoff(preview)
-			await _checkpoint(checkpoint[1])
+				stage._lose_focus()
+				_ticks(20)
+				_key(KEY_ESCAPE)
+				_check(is_equal_approx(stage.chapter_transition.elapsed, 3.62) and stage.chapter_suspended,
+					"The scene blend and skip both wait while focus is lost")
+				_check(not sound or stage.chapter_audio.stream_paused, "Audio waits for focus during the scene blend")
+				stage._gain_focus()
+				_key(KEY_ESCAPE)
+			elif real_time:
+				var started := Time.get_ticks_msec()
+				stage.set_process(true)
+				while stage.chapter_view == Stage.ChapterView.TRANSITION and Time.get_ticks_msec() - started < 1700:
+					await process_frame
+				stage.set_process(false)
+				var seconds := (Time.get_ticks_msec() - started) / 1000.0
+				_check(absf(seconds - (Transition.END - Transition.DIALOGUE_AT)) <= 0.25,
+					"The live handoff resumes from the same pose")
+			else:
+				for checkpoint in [[3.23, "case-grip-swing"], [3.44, "handoff-jump"], [3.62, "handoff-mid"],
+						[3.78, "handoff-land"], [Transition.END + 0.01, "chapter-finished"]]:
+					stage._process(float(checkpoint[0]) - stage.chapter_transition.elapsed)
+					if checkpoint[1] == "handoff-jump":
+						_check(stage.chapter_caption.modulate.a > 0.0, "The chapter title appears during the landing")
+					elif checkpoint[1] == "handoff-mid":
+						preview = stage.model
+						_check_handoff(preview)
+					await _checkpoint(checkpoint[1])
 	_check(stage.chapter_view == Stage.ChapterView.NONE and not stage.chapter_audio.playing
+		and not stage.chapter_dialogue.visible
 		and stage.model.escort != null and stage.model.escort.traveler.x == 0.0 and stage.model.state == Model.State.PREPARE
 		and stage.model.phase < Model.BEAT and stage.model.position == stage.model.escort.traveler + Vector2(-68, 45),
 		"Cutscene finish and skip both start the escort with the same count-in")
 	_check(preview == null or stage.model == preview, "The forest model stays in place when the blend ends")
 	_check([game.position, game.phase, game.notes, game.equipped, game.lamps] == before, "The cutscene leaves the completed battle frozen")
 	await _checkpoint("escort-start")
+
+func _reach_dialogue() -> void:
+	if real_time:
+		var started := Time.get_ticks_msec()
+		stage.set_process(true)
+		while not stage.chapter_dialogue.visible and Time.get_ticks_msec() - started < 4500:
+			await process_frame
+		stage.set_process(false)
+	else:
+		for checkpoint in [[0.2, "folding"], [0.95, "lid-edge"], [1.19, "lid-lowering"],
+				[1.51, "lid-closed"], [1.88, "match-push"], [2.06, "handoff-box-clasp"],
+				[2.14, "handoff-small-clasp"], [2.32, "case-long-grounded"], [2.48, "case-long-rising"],
+				[2.64, "case-grip-approach"], [2.72, "case-grip-closed"], [2.88, "case-grip-lifting"],
+				[3.11, "case-long-carried"]]:
+			stage._process(float(checkpoint[0]) - stage.chapter_transition.elapsed)
+			await _checkpoint(checkpoint[1])
+		stage._process(Transition.DIALOGUE_AT + 0.01 - stage.chapter_transition.elapsed)
+	_check(stage.chapter_dialogue.visible and stage.chapter_dialogue.page == 0 and stage.model.escort == null
+		and stage.chapter_caption.modulate.a == 0.0 and stage.chapter_transition.elapsed == Transition.DIALOGUE_AT,
+		"Portraits start after the pickup and before the player leap or chapter title")
+
+func _read_dialogue() -> void:
+	var dialogue := stage.chapter_dialogue
+	stage._process(Dialogue.FADE_TIME * 0.5)
+	_key(KEY_ENTER)
+	_check(dialogue.page == 0, "An early press cannot skip the first page during its fade")
+	var ink := dialogue.opacity
+	stage._lose_focus()
+	stage._process(1.0)
+	_click_at(Vector2(550, 430))
+	_key(KEY_ESCAPE)
+	_check(dialogue.visible and dialogue.opacity == ink and dialogue.page == 0
+		and stage.chapter_transition.elapsed == Transition.DIALOGUE_AT, "Focus loss freezes the dialogue animation and input")
+	stage._gain_focus()
+	_check(not sound or stage.chapter_audio.stream_paused, "Focus gain keeps the action audio paused while reading")
+	stage._process(1.0)
+	_check(dialogue.opacity == 1.0 and dialogue.page == 0 and stage.chapter_transition.elapsed == Transition.DIALOGUE_AT,
+		"The first line waits for the reader")
+	await _checkpoint("dialogue-traveler")
+	_click_at(Vector2(550, 430))
+	_key(KEY_ENTER)
+	_check(dialogue.page == 1, "A mouse click turns one page even if Enter follows immediately")
+	stage._process(0.25)
+	await _checkpoint("dialogue-musician")
+	_key(KEY_ENTER)
+	_check(dialogue.page == 2, "Enter reveals the third line")
+	stage._process(0.25)
+	await _checkpoint("dialogue-destination")
+	_click_at(Vector2(550, 430))
+	stage._process(Dialogue.FADE_TIME * 0.5)
+	_check(dialogue.visible and dialogue.opacity < 1.0 and stage.chapter_transition.elapsed == Transition.DIALOGUE_AT,
+		"The portraits fade out over the same held suitcase shot")
+	stage._process(Dialogue.FADE_TIME)
+	_check(not dialogue.visible and not stage.chapter_audio.stream_paused and stage.chapter_transition.elapsed == Transition.DIALOGUE_AT,
+		"The scene and audio resume from the held pose after the third line")
 
 func _check_lift_motion() -> void:
 	var cut := Transition.new()

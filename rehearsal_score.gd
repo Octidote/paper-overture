@@ -57,7 +57,7 @@ func _draw() -> void:
 		_draw_stamp_impact(row + Vector2(_run.stamped_slot * gap, 0), stamp_age)
 	for slot in range(beats.size()):
 		var mark := row + Vector2(slot * gap, 0)
-		var voice: int = beats[slot] if count_in else _run.filled_voice(slot, beats[slot])
+		var voice: int = beats[slot] if count_in else _run.picks.get(slot, beats[slot])
 		var ready := slot == active
 		if finale:
 			_draw_lantern(mark, voice, ready or (just_stamped and slot == _run.stamped_slot))
@@ -71,32 +71,26 @@ func _draw_heading() -> void:
 	var hint := ""
 	match _run.state:
 		Run.State.DEMO:
-			heading = "先听一遍"
+			heading = "示范 %d/%d" % [_run.demo_round, Run.DEMO_ROUNDS]
 			hint = "记住同伴的拍子。写着「接」的拍位留给你。"
+		Run.State.RESPONSE:
+			heading = "给空拍接一个音"
+			hint = "「接」亮起时，左键点画面补拍。也可按 %s。" % _key
 			match _run.stop:
 				Run.Venue.ALLEY:
 					heading = "酒旗巷 · 连拍"
-					hint = "鼓点之后，连着两拍都留给你。"
 				Run.Venue.STONE_LAMP:
 					heading = "石灯街 · 回声"
-					hint = "「回」会重放上一段的音。接下来的空拍留给你。"
+					hint = "「回」重放酒旗巷的音。「接」亮起时，点左键或按 %s。" % _key
 				Run.Venue.STAGE:
-					heading = "灯下合拍 · 示范"
-					hint = "听完最后一句，再接第 2、4、8 拍。"
-		Run.State.RESPONSE:
-			heading = "灯下合拍" if _run.is_finale() else "给空拍接一个音"
-			hint = "「接」亮起时，左键点画面补拍。也可按 %s。" % _key
+					heading = "灯下合拍"
 			if _run.time < _run.message_until:
 				hint = _run.message
 		Run.State.COUNT_IN:
 			heading = "四拍起奏"
 			hint = "跟着旅人的拍板数四拍。"
-		Run.State.REPRISE:
-			heading = "回奏 · %s" % Run.NAMES[_run.phrase()]
-			hint = "第 %d 句，共三句" % (_run.phrase() - Run.Venue.INN + 1)
 		Run.State.OUTRO:
-			heading = "三人合奏"
-			hint = "尾奏 · 听完最后一句"
+			heading = "尾奏"
 	var head_width := title_font.get_string_size(heading, HORIZONTAL_ALIGNMENT_LEFT, -1, 42).x
 	var inner := (size.x - head_width) * 0.5 - 27.0
 	for side: float in [-1.0, 1.0]:

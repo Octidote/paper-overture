@@ -285,6 +285,8 @@ func _play(defensive: bool, capture_prefix := "") -> void:
 			cut = true
 			if not bridge_frame:
 				bridge_frame = true
+				_check(stage.lesson_sign.visible and stage.lesson_instruction.text.contains("绳结"),
+					"An active knot still shows the escort's actionable warning")
 				await _frame(capture_prefix + "knot")
 		if not crow_frame:
 			for threat in escort.threats.values():

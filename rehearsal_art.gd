@@ -62,7 +62,7 @@ func draw_curtains(run: Run, frame: Vector2) -> void:
 	match run.state:
 		Run.State.COUNT_IN:
 			reveal = smoothstep(-Model.BEAT, 0.36, run.clock)
-		Run.State.REPRISE, Run.State.DEMO, Run.State.RESPONSE, Run.State.OUTRO:
+		Run.State.RESPONSE, Run.State.OUTRO:
 			reveal = 1.0
 		Run.State.BOW:
 			reveal = 1.0 - smoothstep(0.0, 0.48, run.clock)

@@ -7,6 +7,7 @@ const TitleBackdrop = preload("res://title_backdrop.gd")
 const ImpactAudio = preload("res://impact_audio.gd")
 const Tutorial = preload("res://tutorial.gd")
 const ChapterTransition = preload("res://chapter_transition.gd")
+const ChapterDialogue = preload("res://chapter_dialogue.gd")
 const Escort = preload("res://escort_run.gd")
 const Rehearsal = preload("res://town_rehearsal.gd")
 const RehearsalScore = preload("res://rehearsal_score.gd")
@@ -39,7 +40,7 @@ const CHAPTER_THREE_TITLE := "第三关 · 街巷接奏"
 const CHAPTER_TITLES := [STORY_TITLE, CHAPTER_TWO_TITLE, CHAPTER_THREE_TITLE]
 const CHAPTER_ART := ["res://assets/chapter-preview-chest.jpg", "res://assets/chapter-preview-forest.jpg",
 	"res://assets/chapter-preview-rehearsal.jpg"]
-const CHAPTER_GOALS := ["学会三件乐器，守住戏台灯火。", "过松径与溪桥，护送旅人进镇。", "给同伴留拍，邀堂鼓手入班。"]
+const CHAPTER_GOALS := ["学会三件乐器，守住戏台灯火。", "过松径与溪桥，护送旅人进镇。", "接齐五站的空拍，完成灯棚合奏。"]
 const REHEARSAL_CHART_SIZE := Vector2(1060, 280)
 const INSTRUMENT_ROW_Y := 728.0
 const FINALE_INSTRUMENT_ROW_Y := 166.0
@@ -58,6 +59,8 @@ var cover_shade: ColorRect
 var title_backdrop := TitleBackdrop.new()
 var chapter_transition := ChapterTransition.new()
 var chapter_caption := Control.new()
+var chapter_dialogue := ChapterDialogue.new()
+var chapter_skip: Label
 var chapter_view := ChapterView.NONE
 var chapter_suspended := false
 var chapter_audio: AudioStreamPlayer
@@ -81,6 +84,7 @@ var _fps_choice: OptionButton
 var _chapter_pick := 0
 var _chapter_cards: Array[Button] = []
 var _chapter_cleared: Array[int] = []
+var _tea_demo_seen := false
 var _windowed_size := Vector2i(SIZE)
 var wave_heading: Label
 var wave_counter: Label
@@ -409,6 +413,7 @@ func _load_story_progress() -> void:
 		for chapter in range(1, CHAPTER_TITLES.size() + 1):
 			if chapter in cleared:
 				_chapter_cleared.append(chapter)
+	_tea_demo_seen = 3 in _chapter_cleared or config.get_value("story", "tea_demo_seen", false) == true
 
 func _record_story_clear() -> void:
 	if mode != Mode.STORY or model.state != Model.State.WON:
@@ -417,10 +422,15 @@ func _record_story_clear() -> void:
 	if chapter in _chapter_cleared:
 		return
 	_chapter_cleared.append(chapter)
+	_save_story_progress()
+
+func _save_story_progress() -> void:
 	if progress_path.is_empty():
 		return
 	var config := ConfigFile.new()
+	config.load(progress_path)
 	config.set_value("story", "cleared_chapters", _chapter_cleared)
+	config.set_value("story", "tea_demo_seen", _tea_demo_seen)
 	if config.save(progress_path) != OK:
 		push_warning("Could not save the local story progress.")
 
@@ -522,7 +532,7 @@ func _prepare_escort(from_bridge: bool, keep_transition := false) -> void:
 func _start_rehearsal() -> void:
 	_reset_run()
 	mode = Mode.STORY
-	rehearsal = Rehearsal.new()
+	rehearsal = Rehearsal.new(_tea_demo_seen)
 	model.state = Model.State.FIGHT
 	model.position = rehearsal.position
 	model.aim = rehearsal.direction
@@ -563,6 +573,8 @@ func _next_chapter() -> void:
 	chapter_transition.seek(0.0)
 	chapter_transition.modulate.a = 0.0
 	chapter_caption.modulate.a = 0.0
+	chapter_skip.modulate.a = 0.0
+	chapter_dialogue.hide()
 	chapter_transition.show()
 	if not muted:
 		chapter_audio.stream_paused = false
@@ -577,6 +589,7 @@ func _set_chapter_hud_visibility(opacity: float) -> void:
 func _clear_chapter() -> void:
 	chapter_view = ChapterView.NONE
 	chapter_suspended = false
+	chapter_dialogue.hide()
 	chapter_transition.hide()
 	_set_chapter_hud_visibility(1.0)
 	cover.modulate.a = 1.0
@@ -596,11 +609,21 @@ func _finish_chapter() -> void:
 func _advance_chapter(delta: float) -> void:
 	if chapter_suspended:
 		return
-	chapter_transition.seek(chapter_transition.elapsed + delta)
+	if chapter_dialogue.visible:
+		if chapter_dialogue.tick(delta):
+			chapter_audio.stop()
+			chapter_audio.stream_paused = false
+			if not muted:
+				chapter_audio.play(ChapterTransition.DIALOGUE_AT)
+		return
+	var next_time := chapter_transition.elapsed + delta
+	var begin_dialogue := chapter_transition.elapsed < ChapterTransition.DIALOGUE_AT and next_time >= ChapterTransition.DIALOGUE_AT
+	chapter_transition.seek(ChapterTransition.DIALOGUE_AT if begin_dialogue else next_time)
 	var time := chapter_transition.elapsed
 	var handoff := smoothstep(ChapterTransition.HANDOFF_START, ChapterTransition.END, time)
 	chapter_transition.modulate.a = smoothstep(ChapterTransition.FOLD_END, 0.56, time) * (1.0 - handoff)
 	chapter_caption.modulate.a = smoothstep(ChapterTransition.TITLE_START, 3.48, time)
+	chapter_skip.modulate.a = smoothstep(0.56, 0.82, time)
 	var paper := smoothstep(0.0, 0.38, time)
 	cover.modulate.a = 1.0 - paper
 	cover_copy.pivot_offset = STAGE_SIZE * 0.5
@@ -622,6 +645,10 @@ func _advance_chapter(delta: float) -> void:
 		arena.transform = chapter_transition.chest_transform()
 		arena.queue_redraw()
 		queue_redraw()
+	if begin_dialogue:
+		chapter_dialogue.begin()
+		if chapter_audio.playing:
+			chapter_audio.stream_paused = true
 	if time >= ChapterTransition.END:
 		_finish_chapter()
 
@@ -658,8 +685,9 @@ func _lose_focus() -> void:
 
 func _gain_focus() -> void:
 	if chapter_view == ChapterView.TRANSITION and chapter_suspended:
-		chapter_audio.stream_paused = false
 		chapter_suspended = false
+		if not chapter_dialogue.visible:
+			chapter_audio.stream_paused = false
 
 func _pause() -> void:
 	if model.state not in [Model.State.PREPARE, Model.State.FIGHT]:
@@ -739,7 +767,7 @@ func _story_intro_cover() -> void:
 	_label(seal, "第一关", Rect2(0, 0, 74, 30), 16, PAPER, true, true)
 	_label(cover_copy, "戏箱初开", Rect2(172, 164, 616, 70), 49, INK, true, true)
 	_rect(cover_copy, Rect2(345, 242, 270, 1), Color("#98523c69"))
-	_label(cover_copy, "今晚开箱试演，纸妖从折页里钻了出来。\n用乐器把它们赶出台，守住台心三盏灯。", Rect2(175, 255, 610, 76), 22, INK, true)
+	_label(cover_copy, "练习三种乐器，守住台心三盏灯。", Rect2(175, 260, 610, 62), 22, INK, true)
 	var start := _menu_button(cover_copy, "开始练习", Rect2(381, 349, 198, 53), _start_tutorial)
 	_focus_menu_button.call_deferred(start)
 
@@ -808,7 +836,16 @@ func _build_chapter_caption() -> void:
 	var heading := _label(chapter_caption, CHAPTER_TWO_TITLE, Rect2(104, 232, 500, 82), 48, PAPER, false, true)
 	heading.add_theme_color_override("font_shadow_color", Color("#0c080a"))
 	heading.add_theme_constant_override("shadow_offset_y", 4)
-	_label(chapter_caption, "护送旅人到镇门", Rect2(110, 319, 300, 30), 20, GOLD)
+	chapter_dialogue.title_font = font_title
+	chapter_dialogue.body_font = font_main
+	chapter_dialogue.hide()
+	chapter_transition.add_child(chapter_dialogue)
+	var skip_hint := Control.new()
+	skip_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chapter_transition.add_child(skip_hint)
+	chapter_skip = _label(skip_hint, "Esc  跳过", Rect2(1090, 24, 112, 34), 19, PAPER, true)
+	chapter_skip.add_theme_color_override("font_shadow_color", Color("#101612"))
+	chapter_skip.add_theme_constant_override("shadow_offset_y", 2)
 
 func _pause_cover(focus_settings: bool) -> void:
 	_label(cover_copy, "结束本局？" if confirming_exit else "已暂停", Rect2(268, 130, 424, 83), 48, PAPER, true, true)
@@ -905,10 +942,7 @@ func _result_cover() -> void:
 	_fold_corner(cover_copy, Vector2(822, 89), 23.0, FOLD)
 	var title := ("护送成功" if won else "旅人遇险") if second else ("守台成功" if won else "灯火全灭")
 	_label(cover_copy, title, Rect2(155, 107, 650, 79), 46, INK, true, true)
-	if story and won:
-		var line := "进了镇，旅人决定留下来搭班。" if second else "纸妖退回戏箱，这一场守住了。"
-		_label(cover_copy, line, Rect2(160, 177, 640, 29), 19, INK, true)
-	elif second and model.escort.checkpoint:
+	if not won and second and model.escort.checkpoint:
 		_label(cover_copy, "可从溪桥后的石灯旁继续。", Rect2(160, 177, 640, 29), 19, INK, true)
 	_rect(cover_copy, Rect2(197, 211, 566, 1.0), Color("#97513971"))
 	var rate := roundi(100.0 * model.clean_notes / maxi(1, model.notes))
@@ -937,12 +971,10 @@ func _result_cover() -> void:
 func _rehearsal_result_cover() -> void:
 	_paper_sheet(cover_copy, Rect2(134, 85, 692, 378))
 	_fold_corner(cover_copy, Vector2(822, 89), 23.0, FOLD)
-	_label(cover_copy, "三人初试奏", Rect2(155, 124, 650, 70), 49, INK, true, true)
-	_label(cover_copy, "堂鼓手决定和你们一起走。", Rect2(162, 199, 636, 34), 21, INK, true)
-	_rect(cover_copy, Rect2(197, 245, 566, 1), Color("#97513971"))
-	_label(cover_copy, "乐师  ·  旅人  ·  堂鼓手", Rect2(197, 262, 566, 54), 22, VERMILION, true, true)
-	var replay := _menu_button(cover_copy, "重玩第三关", Rect2(279, 359, 192, 51), _retry_result)
-	var back := _menu_button(cover_copy, "返回主菜单", Rect2(489, 359, 192, 51), _return_menu)
+	_label(cover_copy, "演奏完成", Rect2(155, 142, 650, 70), 49, INK, true, true)
+	_rect(cover_copy, Rect2(197, 237, 566, 1), Color("#97513971"))
+	var replay := _menu_button(cover_copy, "重玩第三关", Rect2(279, 307, 192, 51), _retry_result)
+	var back := _menu_button(cover_copy, "返回主菜单", Rect2(489, 307, 192, 51), _return_menu)
 	_link_menu_focus([replay, back])
 	_focus_menu_button.call_deferred(replay)
 
@@ -1168,7 +1200,7 @@ func _update_hud() -> void:
 	var second := model.escort != null
 	var third := rehearsal != null
 	wave_heading.visible = not story_intro
-	wave_heading.text = CHAPTER_THREE_TITLE if third else CHAPTER_TWO_TITLE if second else STORY_TITLE if learning else wave_info.title
+	wave_heading.text = CHAPTER_THREE_TITLE if third else CHAPTER_TWO_TITLE if second else STORY_TITLE if mode == Mode.STORY else "守台试炼"
 	wave_counter.visible = not story_intro and not learning and not second and not third
 	wave_counter.text = "%d/%d" % [model.wave + 1, model.wave_count()]
 	lamp_label.text = "灯火  %d/3%s" % [model.lamps, "  ·  护灯" if model.shield else ""]
@@ -1192,14 +1224,10 @@ func _update_hud() -> void:
 	elif lesson_sign.visible and second:
 		_update_escort_sign()
 	elif streets:
-		lesson_heading.text = "%s · %s" % [Rehearsal.NAMES[rehearsal.stop], ["认拍", "邀鼓", "连拍", "回声", "登台"][rehearsal.stop]]
-		var directions := ["往前走，到茶铺和旅人对一段拍子。", "到客栈，用一段接奏邀堂鼓手入班。",
-			"到酒旗巷，和同伴练连续两拍。", "到石灯街，听听刚才留下的音。", "带两位同伴到街口灯棚。"]
-		lesson_instruction.text = directions[rehearsal.stop]
-		if rehearsal.can_interact():
-			lesson_instruction.text = "左键开始演奏"
-		elif rehearsal.time < rehearsal.message_until:
-			lesson_instruction.text = rehearsal.message
+		var venue: String = Rehearsal.NAMES[rehearsal.stop]
+		var nearby := rehearsal.can_interact()
+		lesson_heading.text = venue if nearby else "下一演奏点"
+		lesson_instruction.text = "左键开始演奏" if nearby else venue
 	_update_rehearsal_ui(live and third)
 	arena.show_practice_marker = live and learning and tutorial.step == Tutorial.Step.MOVE
 	var finale := third and rehearsal.is_finale() and not streets
@@ -1253,7 +1281,7 @@ func _update_escort_sign() -> void:
 	elif model.state == Model.State.PREPARE:
 		lesson_instruction.text = "护送旅人进镇。踩拍敲钟可为他挡伤。"
 	else:
-		lesson_instruction.text = "旅人正在赶路 · 留意落点与前路"
+		lesson_instruction.text = ""
 		for threat in escort.threats.values():
 			if threat.motion == Escort.Motion.WARN and threat.kind == Escort.Kind.CROW:
 				lesson_instruction.text = "纸鸦将俯冲 · 出招打断或踩拍敲钟"
@@ -1262,6 +1290,7 @@ func _update_escort_sign() -> void:
 				lesson_instruction.text = "纸獾蓄势 · 用唢呐或踩拍出招打断"
 		if escort.knot_owner != 0:
 			lesson_instruction.text = "前方有藤索 · 瞄准绳结出招"
+	lesson_sign.visible = not lesson_instruction.text.is_empty()
 
 func _arena_state_changed() -> void:
 	_record_story_clear()
@@ -1342,6 +1371,9 @@ func _process_rehearsal(delta: float) -> void:
 	while accumulator >= Model.STEP and rehearsal.state != Rehearsal.State.WON:
 		rehearsal.tick(Model.STEP, movement)
 		accumulator -= Model.STEP
+	if rehearsal.tea_demo_seen and not _tea_demo_seen:
+		_tea_demo_seen = true
+		_save_story_progress()
 	model.position = rehearsal.position
 	model.time = rehearsal.time
 	model.aim = rehearsal.direction
@@ -1411,8 +1443,14 @@ func _attack(direction: Vector2) -> void:
 
 func _input(event: InputEvent) -> void:
 	if chapter_view == ChapterView.TRANSITION:
-		if not chapter_suspended and event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_ESCAPE:
-			_finish_chapter()
+		if not chapter_suspended:
+			if event is InputEventKey and event.pressed and not event.echo:
+				if event.physical_keycode == KEY_ESCAPE:
+					_finish_chapter()
+				elif event.physical_keycode in [KEY_ENTER, KEY_KP_ENTER]:
+					chapter_dialogue.advance_line()
+			elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+				chapter_dialogue.advance_line()
 		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
