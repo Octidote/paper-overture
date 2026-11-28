@@ -306,11 +306,14 @@ func _draw_escort_actor(actor: Dictionary, escort: Escort) -> void:
 
 func _draw_rehearsal() -> void:
 	_forest.paint(rehearsal.time, _town_street)
+	if rehearsal.is_playing():
+		draw_rect(Rect2(Vector2.ZERO, Vector2(TownStreet.FRAME)), Color("#0a090b3a"))
 	_rehearsal_art.paint(rehearsal)
 	var actors: Array[Dictionary] = [{"foot": model.position, "kind": -1},
 		{"foot": rehearsal.companions[0], "kind": 0}, {"foot": rehearsal.companions[1], "kind": 1}]
 	_draw_depth_group(actors, _draw_rehearsal_actor)
 	_forest.foreground()
+	_rehearsal_art.draw_curtains(rehearsal, Vector2(TownStreet.FRAME))
 
 func _draw_rehearsal_actor(actor: Dictionary) -> void:
 	var index: int = actor.kind

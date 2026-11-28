@@ -1,7 +1,9 @@
 extends RefCounted
 
 const Run = preload("res://town_rehearsal.gd")
+const Model = preload("res://stage_model.gd")
 const View = preload("res://forest_projection.gd")
+const CURTAINS = preload("res://assets/rehearsal-curtains.png")
 const INK := Color("#352820")
 const GOLD := Color("#f6ce8d")
 const RED := Color("#9e4330")
@@ -42,12 +44,64 @@ func paint(run: Run) -> void:
 	_shape(bar, Color("#773731"), [Vector2(-157, -6), Vector2(157, -6), Vector2(152, 16),
 		Vector2(103, 27), Vector2(51, 21), Vector2(0, 28), Vector2(-51, 21), Vector2(-102, 27), Vector2(-152, 16)])
 	canvas.draw_line(bar + Vector2(-157, -6), bar + Vector2(157, -6), Color("#c29a60"), 2.0, true)
+	var light := _stage_light(run)
+	if light > 0.0:
+		_spotlights(feet, light)
 	for index in range(8):
 		var x := 35.5 * (index - 3.5)
 		_lantern(bar + Vector2(x, 26 + 2 * sin(index * 1.9)), index < run.lanterns, run.time)
 	_label(bar + Vector2(0, -12), "街口灯棚", Color("#f1d8a6"), 15)
 	if run.state == Run.State.STREET:
 		_waypoint(run)
+
+func draw_curtains(run: Run, frame: Vector2) -> void:
+	if run.stop != 2:
+		return
+	var reveal := 0.0
+	match run.state:
+		Run.State.COUNT_IN:
+			reveal = smoothstep(-Model.BEAT, 0.36, run.clock)
+		Run.State.PERFORMANCE:
+			reveal = 1.0
+		Run.State.BOW:
+			reveal = 1.0 - smoothstep(0.0, 0.48, run.clock)
+	if reveal <= 0.0:
+		return
+	var art := CURTAINS.get_size()
+	var slide := (1.0 - reveal) * 120.0
+	var half_frame := Vector2(frame.x * 0.5, frame.y)
+	var half_art := Vector2(art.x * 0.5, art.y)
+	var tint := Color(1.0, 1.0, 1.0, reveal)
+	canvas.draw_texture_rect_region(CURTAINS, Rect2(Vector2(-slide, 0), half_frame), Rect2(Vector2.ZERO, half_art), tint)
+	canvas.draw_texture_rect_region(CURTAINS, Rect2(Vector2(half_frame.x + slide, 0), half_frame),
+		Rect2(Vector2(half_art.x, 0), half_art), tint)
+
+func _stage_light(run: Run) -> float:
+	if run.state == Run.State.COUNT_IN:
+		return 0.46 * smoothstep(-Model.BEAT, 1.0, run.clock)
+	if run.state == Run.State.PERFORMANCE:
+		var beat := fposmod(run.clock, Model.BEAT)
+		return 0.55 + 0.16 * run.lanterns / 8.0 + 0.26 * (1.0 - smoothstep(0.0, 0.38, beat))
+	if run.state == Run.State.BOW:
+		return 0.8 * (1.0 - smoothstep(0.35, Run.BOW_TIME, run.clock))
+	return 0.0
+
+func _spotlights(feet: Vector2, weight: float) -> void:
+	for side: float in [-1.0, 1.0]:
+		var lantern := feet + Vector2(side * 89, -112)
+		var target := feet + Vector2(side * 35, 32)
+		var beam := PackedVector2Array([lantern + Vector2(-7, 0), lantern + Vector2(7, 0),
+			target + Vector2(59, 7), target + Vector2(-59, 7)])
+		var tint := Color(1.0, 0.68, 0.31, 0.24 * weight)
+		var haze := Color(1.0, 0.56, 0.19, 0.11 * weight)
+		canvas.draw_polygon(beam, PackedColorArray([tint, tint, haze, haze]))
+		var core := PackedVector2Array([lantern + Vector2(-4, 0), lantern + Vector2(4, 0),
+			target + Vector2(25, 0), target + Vector2(-25, 0)])
+		canvas.draw_polygon(core, PackedColorArray([tint, tint, haze, haze]))
+		canvas.draw_set_transform(target, 0.0, Vector2(1.0, 0.35))
+		for halo in range(3, 0, -1):
+			canvas.draw_circle(Vector2.ZERO, 29.0 + halo * 12.0, Color(1, 0.64, 0.29, weight * 0.08), true, -1, true)
+		canvas.draw_set_transform(Vector2.ZERO)
 
 func _waypoint(run: Run) -> void:
 	var at := view.to_screen(run.destination())

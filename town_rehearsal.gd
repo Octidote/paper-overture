@@ -41,6 +41,8 @@ var picks: Dictionary[int, int] = {}
 var notes: Array[Vector2i] = []
 var message := ""
 var message_until := 0.0
+var stamped_slot := -1
+var stamped_at := -INF
 var bow := 0.0
 
 var _trail: Array[Vector2] = []
@@ -79,6 +81,7 @@ func interact() -> bool:
 	_next_beat = 0
 	_complete_at = INF
 	_last_pick = -1
+	stamped_slot = -1
 	moving = false
 	message = ""
 	state = State.DEMO if stop < 2 else State.COUNT_IN
@@ -92,7 +95,7 @@ func press(instrument: int, fraction: float) -> void:
 	var beats := chart()
 	var slot := posmod(beat, beats.size())
 	if beat < 0 or not Model.beat_near(sample):
-		_feedback("等空拍铜珠亮起")
+		_feedback("等「接」亮起")
 	elif beats[slot] != Voice.OPEN:
 		_feedback("这一拍休止" if beats[slot] == Voice.REST else "给同伴留一拍")
 	elif picks.has(slot):
@@ -100,6 +103,8 @@ func press(instrument: int, fraction: float) -> void:
 	else:
 		picks[slot] = instrument
 		_last_pick = beat
+		stamped_slot = slot
+		stamped_at = time
 		notes.append(Vector2i(instrument, slot))
 		_feedback("接上了")
 		if picks.size() == beats.count(Voice.OPEN):

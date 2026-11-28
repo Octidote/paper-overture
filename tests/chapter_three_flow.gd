@@ -97,7 +97,7 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 		_check(not stage.paused, "Esc resumes the same phrase")
 		_until(3.0 * Model.BEAT - 0.16)
 		_click_chart_space(Vector2(-42, 140))
-		_check(run.picks.is_empty() and run.message == "等空拍铜珠亮起", "An offbeat click outside the chart still uses the timing window")
+		_check(run.picks.is_empty() and run.stamped_slot == -1 and run.message == "等「接」亮起", "An offbeat click outside the chart cannot stamp a note")
 	_key(KEY_F)
 	_until(3.0 * Model.BEAT - 0.075)
 	if check_inputs:
@@ -130,6 +130,11 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 		_choose(voices[0])
 		_click(stage.rehearsal_panel)
 	_check(run.picks.get(1) == voices[0], "A timed click on the chart or to its left records the selected timbre")
+	_check(run.stamped_slot == 1 and run.stamped_at == run.time, "A valid input starts the stamp on the accepted beat")
+	if check_inputs:
+		for index in range(8):
+			_tick(Vector2.ZERO)
+		await _frame("lacquer-strike")
 	if check_inputs:
 		_until(3.0 * Model.BEAT)
 		_click(stage.rehearsal_panel)

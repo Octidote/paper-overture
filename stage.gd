@@ -9,6 +9,7 @@ const Tutorial = preload("res://tutorial.gd")
 const ChapterTransition = preload("res://chapter_transition.gd")
 const Escort = preload("res://escort_run.gd")
 const Rehearsal = preload("res://town_rehearsal.gd")
+const RehearsalScore = preload("res://rehearsal_score.gd")
 const PlayerSettings = preload("res://player_settings.gd")
 const CHEST_UI = preload("res://assets/chest-interface.png")
 const OPERA_UI = preload("res://assets/opera-ui.png")
@@ -62,9 +63,7 @@ var chapter_audio: AudioStreamPlayer
 var escort_audio: AudioStreamPlayer
 var rehearsal: Rehearsal
 var rehearsal_audio: Array[AudioStreamPlayer] = []
-var rehearsal_panel: Panel
-var rehearsal_heading: Label
-var rehearsal_hint: Label
+var rehearsal_panel: RehearsalScore
 var _seal_paper := _atlas_piece(OPERA_UI, VERMILION_ART)
 var _jade_paper := _atlas_piece(OPERA_UI, JADE_ART)
 var _playbill_paper := _atlas_piece(OPERA_UI, PLAYBILL_ART)
@@ -254,11 +253,14 @@ func _build_hud() -> void:
 	lesson_heading = _label(lesson_sign, "", Rect2(13, 7, 442, 25), 15, VERMILION, true, true)
 	_rect(lesson_sign, Rect2(28, 32, 412, 1), Color("#a56c4055"))
 	lesson_instruction = _label(lesson_sign, "", Rect2(12, 34, 444, 26), 18, INK, true)
-	var chart_at := (SIZE - REHEARSAL_CHART_SIZE) * 0.5
-	rehearsal_panel = _paper_sheet(hud, Rect2(chart_at, REHEARSAL_CHART_SIZE))
-	rehearsal_panel.draw.connect(_draw_rehearsal_chart)
-	rehearsal_heading = _label(rehearsal_panel, "", Rect2(32, 15, REHEARSAL_CHART_SIZE.x - 64, 61), 42, VERMILION, true, true)
-	rehearsal_hint = _label(rehearsal_panel, "", Rect2(32, 205, REHEARSAL_CHART_SIZE.x - 64, 53), 28, INK, true)
+	rehearsal_panel = RehearsalScore.new()
+	rehearsal_panel.position = (SIZE - REHEARSAL_CHART_SIZE) * 0.5
+	rehearsal_panel.size = REHEARSAL_CHART_SIZE
+	rehearsal_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rehearsal_panel.title_font = font_title
+	rehearsal_panel.main_font = font_main
+	rehearsal_panel.hide()
+	hud.add_child(rehearsal_panel)
 	_build_instrument_plaques()
 	hud.add_child(cover)
 	cover.size = SIZE
@@ -1214,57 +1216,10 @@ func _update_hud() -> void:
 	hud.queue_redraw()
 
 func _update_rehearsal_ui(active: bool) -> void:
-	rehearsal_panel.visible = active and rehearsal.is_playing()
-	if not rehearsal_panel.visible:
-		return
-	match rehearsal.state:
-		Rehearsal.State.DEMO:
-			rehearsal_heading.text = "先听一遍"
-			rehearsal_hint.text = "记住同伴的拍子。写着「接」的铜珠留给你。"
-		Rehearsal.State.RESPONSE:
-			rehearsal_heading.text = "给空拍接一个音"
-			rehearsal_hint.text = "「接」亮起时，左键点画面补拍。也可按 %s。" % preferences.key_label(4)
-			if rehearsal.time < rehearsal.message_until:
-				rehearsal_hint.text = rehearsal.message
-		Rehearsal.State.COUNT_IN:
-			rehearsal_heading.text = "四拍起奏"
-			rehearsal_hint.text = "跟着旅人的拍板数四拍。"
-		Rehearsal.State.PERFORMANCE:
-			rehearsal_heading.text = "街口试奏"
-			rehearsal_hint.text = "第 %d 遍 · 听三人奏出刚排好的乐句" % (1 + mini(1, floori(rehearsal.clock / Model.BEAT / 8.0)))
-	rehearsal_panel.queue_redraw()
-
-func _draw_rehearsal_chart() -> void:
-	if rehearsal == null or not rehearsal.is_playing():
-		return
-	var count_in := rehearsal.state == Rehearsal.State.COUNT_IN
-	var beats := [Rehearsal.Voice.CLAPPER, Rehearsal.Voice.CLAPPER, Rehearsal.Voice.CLAPPER, Rehearsal.Voice.CLAPPER] if count_in else rehearsal.chart()
-	var elapsed := rehearsal.clock + accumulator
-	var nearest := roundi(elapsed / Model.BEAT)
-	var active_slot := posmod(nearest, beats.size()) if nearest >= 0 and Model.beat_near(elapsed) else -1
-	var gap := 116.0 if beats.size() == 8 else 144.0
-	var first := (rehearsal_panel.size.x - gap * (beats.size() - 1)) * 0.5
-	var center := Vector2(first, 140)
-	rehearsal_panel.draw_line(center, center + Vector2(gap * (beats.size() - 1), 0), Color("#a67d59"), 3.0, true)
-	var cursor_beat := fposmod(elapsed / Model.BEAT, float(beats.size()))
-	if elapsed >= 0.0 and cursor_beat <= float(beats.size() - 1):
-		rehearsal_panel.draw_circle(Vector2(first + gap * cursor_beat, 83), 6.0, VERMILION, true, -1, true)
-	for slot in range(beats.size()):
-		var mark := center + Vector2(slot * gap, 0.0)
-		var voice: int = beats[slot]
-		if not count_in and rehearsal.picks.has(slot):
-			voice = rehearsal.picks[slot]
-		var bright := active_slot == slot
-		var tone: Color = [Color("#356452"), Color("#934932"), Color("#58516a"), Color("#704f32"), Color("#914f37"), Color("#a6967a"), Color("#c1894e")][voice]
-		var caption: String = ["琵", "唢", "钟", "板", "鼓", "休", "接"][voice]
-		var rim := Color("#915b30") if voice == Rehearsal.Voice.OPEN else Color("#39261c")
-		if bright:
-			rehearsal_panel.draw_circle(mark, 48, Color("#fff7c2"), true, -1, true)
-		rehearsal_panel.draw_circle(mark + Vector2(0, 3), 40, rim, true, -1, true)
-		rehearsal_panel.draw_circle(mark, 37, tone.lightened(0.19) if bright else tone, true, -1, true)
-		var width := font_main.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 36).x
-		rehearsal_panel.draw_string(font_main, mark + Vector2(-width * 0.5, 13), caption,
-			HORIZONTAL_ALIGNMENT_LEFT, -1.0, 36, INK if voice >= Rehearsal.Voice.REST else PAPER)
+	if active and rehearsal.is_playing():
+		rehearsal_panel.present(rehearsal, accumulator, preferences.key_label(4))
+	else:
+		rehearsal_panel.hide()
 
 func _lesson_instruction() -> String:
 	match tutorial.step:
@@ -1435,6 +1390,7 @@ func _attack(direction: Vector2) -> void:
 	if rehearsal != null:
 		rehearsal.press(model.equipped, accumulator + late)
 		_play_rehearsal_notes(0.0)
+		_update_rehearsal_ui(_live())
 		return
 	var shot := model.cast(direction, accumulator + late)
 	if shot == null:
