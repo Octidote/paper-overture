@@ -4,40 +4,53 @@ const Model = preload("res://stage_model.gd")
 const Escort = preload("res://escort_run.gd")
 const Gate = preload("res://town_gate.gd")
 
-enum State { STREET, DEMO, RESPONSE, COUNT_IN, PERFORMANCE, BOW, WON }
-enum Voice { PIPA, SUONA, BELLS, CLAPPER, DRUM, REST, OPEN }
+enum State { STREET, DEMO, RESPONSE, COUNT_IN, REPRISE, OUTRO, BOW, WON }
+enum Voice { PIPA, SUONA, BELLS, CLAPPER, DRUM, REST, OPEN, ECHO }
+enum Venue { TEA, INN, ALLEY, STONE_LAMP, STAGE }
 
 const START := Vector2(4621, 14)
 const STREET_START := 4550.0
 const STREET_END := 7525.0
-const VENUES := [Vector2(4732, -6), Vector2(5520, 114), Vector2(7430, 112)]
+const VENUES := [Vector2(4732, -6), Vector2(5520, 114), Vector2(6150, 20), Vector2(6740, 45), Vector2(7430, 112)]
 const STREET_CURVE := [Vector2(4550, 10), Vector2(4900, 16), Vector2(5170, -33),
 	Vector2(5520, 52), Vector2(5880, 65), Vector2(6280, -32), Vector2(6750, -7),
 	Vector2(7200, 77), Vector2(7525, 79)]
-const NAMES := ["茶铺", "客栈", "灯棚"]
+const NAMES := ["茶铺", "客栈", "酒旗巷", "石灯街", "灯棚"]
 const CHARTS := [
 	[Voice.CLAPPER, Voice.REST, Voice.CLAPPER, Voice.OPEN],
 	[Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.REST, Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.OPEN],
+	[Voice.DRUM, Voice.OPEN, Voice.OPEN, Voice.CLAPPER, Voice.DRUM, Voice.REST, Voice.CLAPPER, Voice.OPEN],
+	[Voice.ECHO, Voice.CLAPPER, Voice.REST, Voice.OPEN, Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.OPEN],
+	[Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.OPEN, Voice.DRUM, Voice.REST, Voice.CLAPPER, Voice.OPEN],
 ]
+const PITCHES := [
+	[0, 0, 0, 0],
+	[0, 0, 0, 0, 0, 7, 0, 12],
+	[0, 2, 4, 0, 0, 0, 0, 7],
+	[0, 0, 0, 4, 0, 7, 0, 9],
+	[0, 7, 0, 9, 0, 0, 0, 12],
+]
+const ECHO_SLOT := 1
 const PICKUP_BEATS := 4
-const SET_LENGTH := 16
 const BOW_TIME := 1.55
 const JOIN_RADIUS := 74.0
 const WALK_SPEED := 109.0
 
 var state := State.STREET
-var stop := 0
+var stop := Venue.TEA
 var time := 0.0
 var clock := 0.0
 var position := START
 var direction := Vector2.RIGHT
-var companions := [START - Vector2(38, -6), VENUES[1] + Vector2(35, -17)]
+var companions := [START - Vector2(38, -6), VENUES[Venue.INN] + Vector2(35, -17)]
 var companion_moving := [false, false]
 var faces := [1.0, -1.0]
 var moving := false
 var recruited := false
 var lanterns := 0
 var picks: Dictionary[int, int] = {}
+var recordings: Array[Dictionary] = [{}, {}, {}, {}, {}]
+# Each note carries its sound and its pitch offset in semitones.
 var notes: Array[Vector2i] = []
 var message := ""
 var message_until := 0.0
@@ -50,6 +63,7 @@ var _idle := 0.0
 var _next_beat := 0
 var _complete_at := INF
 var _last_pick := -1
+var _reprise_venue := Venue.INN
 
 func _init() -> void:
 	_reset_trail()
@@ -68,11 +82,20 @@ func destination() -> Vector2:
 func can_interact() -> bool:
 	return state == State.STREET and position.distance_to(destination()) <= JOIN_RADIUS
 
+func is_finale() -> bool:
+	return stop == Venue.STAGE
+
+func phrase() -> Venue:
+	return _reprise_venue if state == State.REPRISE else stop
+
 func chart() -> Array:
-	return CHARTS[0 if stop == 0 else 1]
+	return CHARTS[phrase()]
+
+func filled_voice(slot: int, fallback: int) -> int:
+	return recordings[phrase()].get(slot, fallback) if state == State.REPRISE else picks.get(slot, fallback)
 
 func is_playing() -> bool:
-	return state in [State.DEMO, State.RESPONSE, State.COUNT_IN, State.PERFORMANCE]
+	return state in [State.DEMO, State.RESPONSE, State.COUNT_IN, State.REPRISE, State.OUTRO]
 
 func interact() -> bool:
 	if not can_interact():
@@ -84,7 +107,7 @@ func interact() -> bool:
 	stamped_slot = -1
 	moving = false
 	message = ""
-	state = State.DEMO if stop < 2 else State.COUNT_IN
+	state = State.COUNT_IN if is_finale() else State.DEMO
 	return true
 
 func press(instrument: int, fraction: float) -> void:
@@ -105,7 +128,9 @@ func press(instrument: int, fraction: float) -> void:
 		_last_pick = beat
 		stamped_slot = slot
 		stamped_at = time
-		notes.append(Vector2i(instrument, slot))
+		notes.append(Vector2i(instrument, PITCHES[stop][slot]))
+		if is_finale():
+			lanterns = 4 + picks.size()
 		_feedback("接上了")
 		if picks.size() == beats.count(Voice.OPEN):
 			_complete_at = (beat - slot + beats.size()) * Model.BEAT
@@ -123,34 +148,49 @@ func tick(dt: float, movement: Vector2) -> void:
 		_arrange(dt)
 		clock += dt
 		if state == State.RESPONSE and clock >= _complete_at:
-			_advance_stop()
-			return
-		while state != State.BOW and clock >= _next_beat * Model.BEAT:
+			_finish_response()
+		while is_playing() and clock >= _next_beat * Model.BEAT:
 			_tick_beat()
 
 func _tick_beat() -> void:
 	if state == State.COUNT_IN:
 		if _next_beat == PICKUP_BEATS:
-			_enter_section(State.PERFORMANCE, PICKUP_BEATS)
+			_enter_section(State.REPRISE, PICKUP_BEATS)
 		else:
-			notes.append(Vector2i(Voice.CLAPPER, _next_beat))
+			notes.append(Vector2i(Voice.CLAPPER, 0))
 			_next_beat += 1
 		return
 	var beats := chart()
-	if state == State.DEMO and _next_beat == beats.size():
-		_enter_section(State.RESPONSE, beats.size())
-		return
-	if state == State.PERFORMANCE and _next_beat == SET_LENGTH:
-		_enter_section(State.BOW, SET_LENGTH)
-		return
+	if _next_beat == beats.size():
+		match state:
+			State.DEMO:
+				_enter_section(State.RESPONSE, beats.size())
+				return
+			State.REPRISE:
+				if _reprise_venue == Venue.STONE_LAMP:
+					_enter_section(State.DEMO, beats.size())
+				else:
+					_reprise_venue = (_reprise_venue + 1) as Venue
+					_enter_section(State.REPRISE, beats.size())
+				return
+			State.OUTRO:
+				_enter_section(State.BOW, beats.size())
+				return
 	var slot := posmod(_next_beat, beats.size())
 	var voice: int = beats[slot]
 	if voice == Voice.CLAPPER or voice == Voice.DRUM:
-		notes.append(Vector2i(voice, slot))
-	elif picks.has(slot) and _last_pick != _next_beat:
-		notes.append(Vector2i(picks[slot], slot))
-	if state == State.PERFORMANCE:
-		lanterns = maxi(lanterns, floori(_next_beat * 0.5) + 1)
+		notes.append(Vector2i(voice, 0))
+	elif voice == Voice.ECHO:
+		notes.append(Vector2i(recordings[Venue.ALLEY][ECHO_SLOT], PITCHES[Venue.ALLEY][ECHO_SLOT]))
+	elif voice == Voice.OPEN and _last_pick != _next_beat:
+		var filled := filled_voice(slot, -1)
+		if filled >= 0:
+			notes.append(Vector2i(filled, PITCHES[phrase()][slot]))
+	if state == State.REPRISE:
+		var beat := (_reprise_venue - Venue.INN) * beats.size() + _next_beat
+		lanterns = floori(beat / 6.0) + 1
+	elif state == State.OUTRO and slot == beats.size() - 1:
+		lanterns = 8
 	_next_beat += 1
 
 func _enter_section(next_state: State, count: int) -> void:
@@ -159,15 +199,20 @@ func _enter_section(next_state: State, count: int) -> void:
 	_next_beat = 0
 	_last_pick = -1
 
-func _advance_stop() -> void:
-	stop += 1
+func _finish_response() -> void:
+	recordings[stop] = picks.duplicate()
+	if is_finale():
+		_enter_section(State.OUTRO, roundi(_complete_at / Model.BEAT))
+		return
+	var previous := stop
+	stop = (stop + 1) as Venue
 	state = State.STREET
-	if stop == 1:
-		picks.clear()
-		_feedback("去客栈找堂鼓手")
-	else:
+	picks.clear()
+	if previous == Venue.INN:
 		recruited = true
 		_feedback("堂鼓手入班了")
+	else:
+		_feedback("去%s接下一段" % NAMES[stop])
 	_reset_trail()
 
 func _feedback(line: String) -> void:
@@ -180,7 +225,7 @@ func _arrange(dt: float) -> void:
 	position = position.move_toward(player_mark, WALK_SPEED * 2.5 * dt)
 	direction = Vector2(1, -0.23)
 	_move_companion(0, at + Vector2(-54, 12), dt, 1.0)
-	if stop >= 1:
+	if stop >= Venue.INN:
 		_move_companion(1, at + Vector2(54, 11), dt, -1.0)
 
 func _walk(dt: float, movement: Vector2) -> void:

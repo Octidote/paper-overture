@@ -40,8 +40,9 @@ const CHAPTER_TITLES := [STORY_TITLE, CHAPTER_TWO_TITLE, CHAPTER_THREE_TITLE]
 const CHAPTER_ART := ["res://assets/chapter-preview-chest.jpg", "res://assets/chapter-preview-forest.jpg",
 	"res://assets/chapter-preview-rehearsal.jpg"]
 const CHAPTER_GOALS := ["学会三件乐器，守住戏台灯火。", "过松径与溪桥，护送旅人进镇。", "给同伴留拍，邀堂鼓手入班。"]
-const REHEARSAL_PITCHES := [0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 0.0, 12.0]
 const REHEARSAL_CHART_SIZE := Vector2(1060, 280)
+const INSTRUMENT_ROW_Y := 728.0
+const FINALE_INSTRUMENT_ROW_Y := 166.0
 
 enum Mode { TRIAL, STORY }
 enum ChapterView { NONE, TRANSITION }
@@ -274,7 +275,7 @@ func _build_hud() -> void:
 func _build_instrument_plaques() -> void:
 	for i in range(3):
 		var data := model.instrument(i)
-		var at := Vector2(230 + 300 * i, 728)
+		var at := Vector2(230 + 300 * i, INSTRUMENT_ROW_Y)
 		var card := _button(hud, data.title, Rect2(at, Vector2(190, 48)), _equip.bind(i))
 		card.self_modulate = Color.TRANSPARENT
 		transfer.append(card)
@@ -1191,8 +1192,9 @@ func _update_hud() -> void:
 	elif lesson_sign.visible and second:
 		_update_escort_sign()
 	elif streets:
-		lesson_heading.text = "%s · %s" % [Rehearsal.NAMES[rehearsal.stop], ["认拍", "邀鼓", "试奏"][rehearsal.stop]]
-		var directions := ["往前走，到茶铺和旅人对一段拍子。", "到客栈，用一段接奏邀堂鼓手入班。", "带两位同伴到街口灯棚。"]
+		lesson_heading.text = "%s · %s" % [Rehearsal.NAMES[rehearsal.stop], ["认拍", "邀鼓", "连拍", "回声", "登台"][rehearsal.stop]]
+		var directions := ["往前走，到茶铺和旅人对一段拍子。", "到客栈，用一段接奏邀堂鼓手入班。",
+			"到酒旗巷，和同伴练连续两拍。", "到石灯街，听听刚才留下的音。", "带两位同伴到街口灯棚。"]
 		lesson_instruction.text = directions[rehearsal.stop]
 		if rehearsal.can_interact():
 			lesson_instruction.text = "左键开始演奏"
@@ -1200,9 +1202,14 @@ func _update_hud() -> void:
 			lesson_instruction.text = rehearsal.message
 	_update_rehearsal_ui(live and third)
 	arena.show_practice_marker = live and learning and tutorial.step == Tutorial.Step.MOVE
+	var finale := third and rehearsal.is_finale() and not streets
+	var choosing_instrument := live and third and rehearsal.state in [Rehearsal.State.STREET, Rehearsal.State.DEMO, Rehearsal.State.RESPONSE]
+	if finale:
+		choosing_instrument = live and rehearsal.state == Rehearsal.State.RESPONSE
 	for index in range(transfer.size()):
 		var card := transfer[index]
-		card.visible = not third or (live and rehearsal.state in [Rehearsal.State.STREET, Rehearsal.State.DEMO, Rehearsal.State.RESPONSE])
+		card.visible = not third or choosing_instrument
+		card.position.y = FINALE_INSTRUMENT_ROW_Y if finale else INSTRUMENT_ROW_Y
 		var selected := model.equipped == index
 		var face := transfer_faces[index]
 		face.position.y = (-4.0 if selected else 0.0) + (2.0 if card.is_pressed() else 0.0)
@@ -1354,7 +1361,7 @@ func _play_rehearsal_notes(delta: float) -> void:
 	if not muted:
 		for note in rehearsal.notes:
 			var voice := rehearsal_audio[note.x]
-			voice.pitch_scale = pow(2.0, REHEARSAL_PITCHES[note.y] / 12.0) if note.x < Rehearsal.Voice.CLAPPER else 1.0
+			voice.pitch_scale = pow(2.0, note.y / 12.0)
 			voice.play()
 	rehearsal.notes.clear()
 

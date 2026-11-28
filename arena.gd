@@ -76,7 +76,7 @@ func follow_traveler(delta := 0.0) -> void:
 	if rehearsal == null:
 		_forest_view.follow(model.escort.traveler)
 	else:
-		var on_stage := rehearsal.stop == 2 and rehearsal.state != Rehearsal.State.STREET
+		var on_stage := rehearsal.is_finale() and rehearsal.state != Rehearsal.State.STREET
 		var center := rehearsal.position + Vector2(-85 if on_stage else 116, 0)
 		var playing := rehearsal.is_playing()
 		if playing:

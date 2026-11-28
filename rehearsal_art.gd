@@ -18,7 +18,8 @@ func _init(target: Node2D, projection: View, sign_font: Font) -> void:
 	font = sign_font
 
 func paint(run: Run) -> void:
-	var feet := view.to_screen(Run.VENUES[2])
+	_street_landmarks(run.time)
+	var feet := view.to_screen(Run.VENUES[Run.Venue.STAGE])
 	var riser := PackedVector2Array([feet + Vector2(-132, -41), feet + Vector2(121, -41),
 		feet + Vector2(151, 56), feet + Vector2(-154, 56)])
 	var under := PackedVector2Array([riser[3], riser[2], riser[2] + Vector2(0, 12), riser[3] + Vector2(0, 12)])
@@ -55,13 +56,13 @@ func paint(run: Run) -> void:
 		_waypoint(run)
 
 func draw_curtains(run: Run, frame: Vector2) -> void:
-	if run.stop != 2:
+	if not run.is_finale():
 		return
 	var reveal := 0.0
 	match run.state:
 		Run.State.COUNT_IN:
 			reveal = smoothstep(-Model.BEAT, 0.36, run.clock)
-		Run.State.PERFORMANCE:
+		Run.State.REPRISE, Run.State.DEMO, Run.State.RESPONSE, Run.State.OUTRO:
 			reveal = 1.0
 		Run.State.BOW:
 			reveal = 1.0 - smoothstep(0.0, 0.48, run.clock)
@@ -77,14 +78,50 @@ func draw_curtains(run: Run, frame: Vector2) -> void:
 		Rect2(Vector2(half_art.x, 0), half_art), tint)
 
 func _stage_light(run: Run) -> float:
+	if not run.is_finale():
+		return 0.0
 	if run.state == Run.State.COUNT_IN:
 		return 0.46 * smoothstep(-Model.BEAT, 1.0, run.clock)
-	if run.state == Run.State.PERFORMANCE:
+	if run.is_playing():
 		var beat := fposmod(run.clock, Model.BEAT)
 		return 0.55 + 0.16 * run.lanterns / 8.0 + 0.26 * (1.0 - smoothstep(0.0, 0.38, beat))
 	if run.state == Run.State.BOW:
 		return 0.8 * (1.0 - smoothstep(0.35, Run.BOW_TIME, run.clock))
 	return 0.0
+
+func _street_landmarks(time: float) -> void:
+	var flag := view.to_screen(Run.VENUES[Run.Venue.ALLEY] + Vector2(-57, -40))
+	if flag.x > -75.0 and flag.x < 1325.0:
+		_landmark_shadow(flag, 19.0)
+		canvas.draw_line(flag, flag + Vector2(0, -81), INK, 5.0, true)
+		canvas.draw_line(flag + Vector2(1, 0), flag + Vector2(1, -82), Color("#a58358"), 1.4, true)
+		canvas.draw_circle(flag + Vector2(0, -82), 3.0, GOLD, true, -1, true)
+		canvas.draw_line(flag + Vector2(-6, -73), flag + Vector2(38, -73), INK, 4.0, true)
+		var sway := sin(time * 2.6) * 2.0
+		_shape(flag, RED, [Vector2(4, -72), Vector2(36, -72), Vector2(37 + sway, -36),
+			Vector2(21 + sway, -43), Vector2(5 + sway, -36)])
+		canvas.draw_line(flag + Vector2(8, -69), flag + Vector2(32, -69), GOLD, 1.0, true)
+		_label(flag + Vector2(20 + 0.5 * sway, -50), "酒", GOLD, 17)
+	var lamp := view.to_screen(Run.VENUES[Run.Venue.STONE_LAMP] + Vector2(64, -46))
+	if lamp.x > -75.0 and lamp.x < 1325.0:
+		_landmark_shadow(lamp, 24.0)
+		_shape(lamp, Color("#474941"), [Vector2(-19, -4), Vector2(-13, -11), Vector2(13, -11),
+			Vector2(20, -5), Vector2(17, 2), Vector2(-17, 2)])
+		_shape(lamp, Color("#77735e"), [Vector2(-9, -10), Vector2(-6, -37), Vector2(6, -37), Vector2(9, -10)])
+		canvas.draw_line(lamp + Vector2(-4, -34), lamp + Vector2(-5, -13), Color("#a69a78"), 1.7, true)
+		canvas.draw_rect(Rect2(lamp + Vector2(-13, -57), Vector2(26, 23)), INK)
+		for ring in range(3, 0, -1):
+			canvas.draw_circle(lamp + Vector2(0, -46), 12.0 + 5.0 * ring, Color(1.0, 0.53, 0.2, 0.04), true, -1, true)
+		canvas.draw_rect(Rect2(lamp + Vector2(-8, -54), Vector2(16, 16)), Color("#efbc72"))
+		canvas.draw_line(lamp + Vector2(0, -54), lamp + Vector2(0, -38), Color("#9c6641"), 1.8, true)
+		_shape(lamp, Color("#737260"), [Vector2(-19, -56), Vector2(-13, -60), Vector2(-5, -67),
+			Vector2(5, -67), Vector2(13, -60), Vector2(19, -56)])
+		canvas.draw_line(lamp + Vector2(-18, -56), lamp + Vector2(18, -56), Color("#a69a78"), 1.4, true)
+
+func _landmark_shadow(at: Vector2, radius: float) -> void:
+	canvas.draw_set_transform(at, 0.0, Vector2(1.0, 0.36))
+	canvas.draw_circle(Vector2.ZERO, radius, Color("#1c261d8c"), true, -1, true)
+	canvas.draw_set_transform(Vector2.ZERO)
 
 func _spotlights(feet: Vector2, weight: float) -> void:
 	for side: float in [-1.0, 1.0]:
