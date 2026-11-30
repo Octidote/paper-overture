@@ -9,7 +9,6 @@ const THEATRE := Vector2(2900, 1880)
 const MAX_ENEMIES := 72
 const MAX_DROPS := 160
 const MAX_STAMINA := 5
-const MANUAL_COOLDOWN := 2.0 * BEAT
 const PICKUP_MAX := 144.0
 const HASTE_MIN := 0.45
 const LOOT := [1, 2, 3]
@@ -24,7 +23,6 @@ class Drop:
 		value = amount
 
 var unlocked := PackedByteArray([0, 1, 0])
-var auto_ready_at := PackedFloat64Array([0, 0, 0])
 var drops: Array[Drop] = []
 var stamina := MAX_STAMINA
 var safe_until := -1.0
@@ -32,9 +30,8 @@ var survival := 0.0
 var experience := 0
 var level := 1
 var damage_scale := 1.0
-var auto_interval_scale := 1.0
+var cooldown_scale := 1.0
 var pickup_range := 54.0
-var manual_ready_at := 0.0
 var _spawn_at := 0.35
 var _batch := 0
 var _last_side := -1
@@ -67,7 +64,7 @@ func upgrade_title(index: int) -> String:
 		return "解锁%s" % data.title
 	if levels[index] < 2:
 		return data.upgrade_titles[levels[index]]
-	if index == 1 and auto_interval_scale > HASTE_MIN:
+	if index == 1 and cooldown_scale > HASTE_MIN:
 		return "快拍"
 	if index == 2 and pickup_range < PICKUP_MAX:
 		return "广拾"
@@ -79,9 +76,9 @@ func upgrade_detail(index: int) -> String:
 	if levels[index] < 2:
 		return [["第二个目标起，击退提高 35%。", "音浪宽度增加 30%。"],
 			["连撞传递 95% 的冲力。", "扇形角度增加 20%。"],
-			["自动出招间隔缩至 0.77 秒。", "手动踩准后追加一道回响。"]][index][levels[index]]
-	if index == 1 and auto_interval_scale > HASTE_MIN:
-		return "自动出招间隔减少 8%。"
+			["编钟基础冷却缩至 0.77 秒。", "踩准后追加一道回响。"]][index][levels[index]]
+	if index == 1 and cooldown_scale > HASTE_MIN:
+		return "乐器冷却缩短 8%。"
 	if index == 2 and pickup_range < PICKUP_MAX:
 		return "经验拾取范围增加 24。"
 	return "音浪伤害提高 10%。"
@@ -102,8 +99,8 @@ func choose(index: int) -> bool:
 		unlocked[index] = 1
 	elif levels[index] < 2:
 		levels[index] += 1
-	elif index == 1 and auto_interval_scale > HASTE_MIN:
-		auto_interval_scale = maxf(HASTE_MIN, auto_interval_scale * 0.92)
+	elif index == 1 and cooldown_scale > HASTE_MIN:
+		cooldown_scale = maxf(HASTE_MIN, cooldown_scale * 0.92)
 	elif index == 2 and pickup_range < PICKUP_MAX:
 		pickup_range = minf(PICKUP_MAX, pickup_range + 24.0)
 	else:
@@ -111,13 +108,15 @@ func choose(index: int) -> bool:
 	state = State.CHOOSE if experience >= needed() else State.FIGHT
 	return true
 
+func cooldown(index: int) -> float:
+	return super.cooldown(index) * cooldown_scale
+
 func cast(direction: Vector2, fraction := 0.0) -> Shot:
-	var stamp := time + fraction
-	if state != State.FIGHT or unlocked[equipped] == 0 or stamp + 0.000001 < manual_ready_at:
+	if unlocked[equipped] == 0:
 		return null
-	manual_ready_at = stamp + MANUAL_COOLDOWN
-	var shot := _timed_shot(direction, stamp, fraction)
-	shot.damage = damage_scale * (3.0 if shot.ensemble else 2.0 if shot.on_beat else 1.0)
+	var shot := super.cast(direction, fraction)
+	if shot != null:
+		shot.damage = damage_scale * (3.0 if shot.ensemble else 2.0 if shot.on_beat else 1.0)
 	return shot
 
 func tick(dt: float, move := Vector2.ZERO) -> void:
@@ -134,7 +133,6 @@ func tick(dt: float, move := Vector2.ZERO) -> void:
 	survival = maxf(0.0, phase - PREP)
 	if survival >= _spawn_at:
 		_spawn_group()
-	_auto_cast()
 	_advance_shots(dt)
 	_move_monsters(dt, position)
 	_resolve_chain_hits()
@@ -147,27 +145,6 @@ func tick(dt: float, move := Vector2.ZERO) -> void:
 
 func incoming(_horizon: float) -> PackedVector2Array:
 	return PackedVector2Array()
-
-func _auto_cast() -> void:
-	for index in range(unlocked.size()):
-		if unlocked[index] == 0 or time < auto_ready_at[index]:
-			continue
-		var data := instrument(index)
-		var target: Monster
-		var best_distance: float = data.reach * data.reach
-		for monster in monsters:
-			var distance := position.distance_squared_to(monster.position)
-			if monster.health > 0.0 and distance < best_distance:
-				best_distance = distance
-				target = monster
-		if target == null:
-			continue
-		var direction := position.direction_to(target.position)
-		var shot := _make_shot(index, position, aim if direction.is_zero_approx() else direction, false, false)
-		shot.damage = damage_scale
-		shots.append(shot)
-		auto_ready_at[index] = time + cooldown(index) * auto_interval_scale
-		events.append({"kind": "auto_note", "shot": shot})
 
 func _push(monster: Monster, direction: Vector2, force: float, chain: Chain, tint: Color, shot: Shot = null) -> bool:
 	if monster.health <= 0.0 or not super._push(monster, direction, force, chain, tint, shot):

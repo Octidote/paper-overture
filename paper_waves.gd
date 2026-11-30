@@ -18,10 +18,12 @@ const STENCIL_REGIONS := [
 var _canvas: Node2D
 var _projection: StageProjection
 var _floor: PackedVector2Array
+var _ink_edge: bool
 
-func _init(canvas: Node2D, projection: StageProjection) -> void:
+func _init(canvas: Node2D, projection: StageProjection, ink_edge := false) -> void:
 	_canvas = canvas
 	_projection = projection
+	_ink_edge = ink_edge
 	var field := projection.field
 	_floor = PackedVector2Array([field.position, Vector2(field.end.x, field.position.y), field.end, Vector2(field.position.x, field.end.y)])
 
@@ -177,7 +179,11 @@ func _projected(path: PackedVector2Array) -> PackedVector2Array:
 func _line(a: Vector2, b: Vector2, color: Color, width: float) -> void:
 	var segment := StageProjection.clip_floor_segment(a, b, _projection.field)
 	if segment.size() == 2 and not segment[0].is_equal_approx(segment[1]):
-		_canvas.draw_line(_projection.to_screen(segment[0]), _projection.to_screen(segment[1]), color, width, true)
+		var start := _projection.to_screen(segment[0])
+		var finish := _projection.to_screen(segment[1])
+		if _ink_edge and width >= 1.65:
+			_canvas.draw_line(start, finish, Color(0.20, 0.17, 0.15, color.a * 0.58), width + 1.7, true)
+		_canvas.draw_line(start, finish, color, width, true)
 
 func _stencil(index: int, center: Vector2, tangent: Vector2, size: Vector2, color: Color) -> void:
 	var x := tangent * size.x * 0.5

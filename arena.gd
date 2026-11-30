@@ -73,10 +73,6 @@ func use_endless(run: EndlessRun) -> void:
 	endless = run
 	if run == null:
 		_endless_map = null
-		if _town_street != null:
-			remove_child(_town_street)
-			_town_street.queue_free()
-			_town_street = null
 		projection = StageProjection.new()
 		texture_repeat = CanvasItem.TEXTURE_REPEAT_PARENT_NODE
 	else:
@@ -84,13 +80,9 @@ func use_endless(run: EndlessRun) -> void:
 		view.field = EndlessRun.WORLD
 		projection = view
 		texture_repeat = CanvasItem.TEXTURE_REPEAT_MIRROR
-		_town_street = TownStreet.new()
-		_town_street.endless_layout = true
-		_town_street.street_anchor = EndlessRun.START
-		add_child(_town_street)
-		_endless_map = EndlessMap.new(self, view, ui_font, _town_street)
+		_endless_map = EndlessMap.new(self, view)
 		_endless_map.follow(run)
-	_paper_waves = PaperWaves.new(self, projection)
+	_paper_waves = PaperWaves.new(self, projection, run != null)
 
 func use_forest(enabled: bool) -> void:
 	if _town_street != null:
@@ -306,22 +298,23 @@ func _draw() -> void:
 		var position := projection.to_screen(point)
 		_floor_arc(point, 24.0, 0, TAU, 0, Color(0.98, 0.45, 0.26, intensity), 2.0)
 		draw_cross(position, Color(1.0, 0.84, 0.53, intensity))
-	var actors: Array[Dictionary] = [{"ground": model.position, "kind": "player"}]
+	var actors: Array[Dictionary] = [{"foot": model.position, "kind": "player"}]
 	for monster in model.monsters:
-		actors.append({"ground": monster.position, "kind": "monster", "monster": monster})
+		actors.append({"foot": monster.position, "kind": "monster", "unit": monster})
 	for index in range(3):
-		actors.append({"ground": _lamp_position(index), "kind": "lamp", "index": index})
-	actors.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.ground.y < b.ground.y)
-	for actor in actors:
-		match actor.kind:
-			"player": _draw_player()
-			"monster": _draw_monster(actor.monster)
-			"lamp": _draw_lamp(actor.index)
+		actors.append({"foot": _lamp_position(index), "kind": "lamp", "index": index})
+	_draw_depth_group(actors, _draw_chest_actor)
 	_chest_band(470, 53, 646, 120)
 	for effect in effects:
 		if effect.kind != "out" or StageProjection.near_edge(effect.position) != StageProjection.Edge.REAR:
 			_draw_effect(effect)
 	_draw_play_prompt(Vector2(480, 102))
+
+func _draw_chest_actor(actor: Dictionary) -> void:
+	match actor.kind:
+		"player": _draw_player()
+		"monster": _draw_monster(actor.unit)
+		"lamp": _draw_lamp(actor.index)
 
 func _draw_escort() -> void:
 	var escort := model.escort
@@ -332,7 +325,7 @@ func _draw_escort() -> void:
 		{"foot": escort.traveler, "kind": "traveler"}]
 	for threat in escort.threats.values():
 		actors.append({"foot": threat.unit.position, "kind": "threat", "threat": threat})
-	_draw_depth_group(actors, _draw_escort_actor.bind(escort))
+	_draw_depth_group(actors, _draw_escort_actor.bind(escort), _town_street)
 	for effect in effects:
 		_draw_effect(effect)
 	_forest.foreground()
@@ -340,11 +333,13 @@ func _draw_escort() -> void:
 	_draw_play_prompt(projection.to_screen(escort.traveler) - Vector2(0, 145))
 
 func _draw_endless() -> void:
-	_endless_map.paint(endless)
+	_endless_map.paint()
 	var view := _endless_map.visible
+	var subjects := PackedVector2Array([model.position])
 	for drop in endless.drops:
 		if not view.grow(30.0).has_point(drop.position):
 			continue
+		subjects.append(drop.position)
 		var at := projection.to_screen(drop.position) - Vector2(0, 5.0 + sin(endless.time * 5.0 + drop.position.x) * 2.0)
 		var reach := 6.0 + minf(float(drop.value), 9.0) * 0.35
 		draw_circle(at, reach + 3.0, Color("#17291dc7"), true, -1.0, true)
@@ -358,19 +353,20 @@ func _draw_endless() -> void:
 	actors.append({"foot": model.position, "kind": "player"})
 	for monster in model.monsters:
 		if view.grow(65.0).has_point(monster.position):
+			subjects.append(monster.position)
 			actors.append({"foot": monster.position, "kind": "monster", "unit": monster})
-	_draw_depth_group(actors, _draw_endless_actor)
+	_draw_depth_group(actors, _draw_endless_actor.bind(subjects))
 	for effect in effects:
 		if view.grow(110.0).has_point(effect.position):
 			_draw_effect(effect)
 	_draw_endless_edges(view)
 	_draw_play_prompt(projection.to_screen(model.position) - Vector2(0, 86))
 
-func _draw_endless_actor(actor: Dictionary) -> void:
+func _draw_endless_actor(actor: Dictionary, subjects: PackedVector2Array) -> void:
 	match actor.kind:
 		"player": _draw_player()
 		"monster": _draw_monster(actor.unit)
-		"prop": _endless_map.paint_prop(actor, model.position)
+		"prop": _endless_map.paint_prop(actor, subjects, model.time)
 
 func _draw_endless_edges(view: Rect2) -> void:
 	var rim := Rect2(58, 117, 1134, 575)
@@ -389,17 +385,17 @@ func _draw_endless_edges(view: Rect2) -> void:
 		paper(Color("#311c16df"), [at + direction * 13, at - direction * 9 + wing, at - direction * 9 - wing])
 		paper(Color("#f4a16a"), [at + direction * 8, at - direction * 6 + wing * 0.65, at - direction * 6 - wing * 0.65])
 
-func _draw_depth_group(actors: Array[Dictionary], paint: Callable) -> void:
+func _draw_depth_group(actors: Array[Dictionary], paint: Callable, town: TownStreet = null) -> void:
 	actors.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.foot.y < b.foot.y)
 	var foreground: Array[Dictionary] = []
-	var draw_gate := endless == null and _town_street != null and _town_street.gate_in_view()
+	var draw_gate := town != null and town.gate_in_view()
 	for actor in actors:
 		if draw_gate and not TownStreet.behind_gate(actor.foot):
 			foreground.append(actor)
 		else:
 			paint.call(actor)
 	if draw_gate and foreground.size() < actors.size():
-		draw_texture_rect(_town_street.gate_texture(), Rect2(Vector2.ZERO, Vector2(TownStreet.FRAME)), false)
+		draw_texture_rect(town.gate_texture(), Rect2(Vector2.ZERO, Vector2(TownStreet.FRAME)), false)
 	for actor in foreground:
 		paint.call(actor)
 
@@ -416,7 +412,7 @@ func _draw_rehearsal() -> void:
 	_rehearsal_art.paint(rehearsal)
 	var actors: Array[Dictionary] = [{"foot": model.position, "kind": -1},
 		{"foot": rehearsal.companions[0], "kind": 0}, {"foot": rehearsal.companions[1], "kind": 1}]
-	_draw_depth_group(actors, _draw_rehearsal_actor)
+	_draw_depth_group(actors, _draw_rehearsal_actor, _town_street)
 	_forest.foreground()
 	_rehearsal_art.draw_curtains(rehearsal, Vector2(TownStreet.FRAME))
 	var handoff := rehearsal.curtain_handoff()
@@ -445,6 +441,8 @@ func _draw_play_prompt(center: Vector2) -> void:
 		draw_string(ui_font, origin, str(left), HORIZONTAL_ALIGNMENT_CENTER, 46, 41, GOLD)
 	if acting and show_cursor:
 		var screen_cursor := projection.to_screen(cursor)
+		if endless != null:
+			arc_ring(screen_cursor, 7.0, Color("#39281b92"), 2.6)
 		arc_ring(screen_cursor, 7.0, Color("#ffdfa1bc"), 1.0)
 		draw_cross(screen_cursor, Color("#ffdfa188"))
 

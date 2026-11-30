@@ -15,7 +15,7 @@ func _run() -> void:
 	scene.settings_path = ""
 	root.add_child(scene)
 	scene.set_process(false)
-	scene._new_round()
+	scene._start_story_battle()
 	var game: Model = scene.model
 	game.begin(false)
 	game.position = Vector2(300, 400)

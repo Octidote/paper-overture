@@ -2,7 +2,6 @@ extends Node2D
 
 const Model = preload("res://stage_model.gd")
 const Arena = preload("res://arena.gd")
-const Glyph = preload("res://instrument_glyph.gd")
 const TitleBackdrop = preload("res://title_backdrop.gd")
 const ImpactAudio = preload("res://impact_audio.gd")
 const Tutorial = preload("res://tutorial.gd")
@@ -60,6 +59,45 @@ const FINALE_INSTRUMENT_ROW_Y := 166.0
 
 enum Mode { ENDLESS, STORY }
 enum ChapterView { NONE, TRANSITION, TOWN, FINALE }
+
+class InstrumentGlyph extends Control:
+	var instrument := 0
+	var tint := Color.WHITE
+
+	func _draw() -> void:
+		var center := size * 0.5
+		draw_set_transform(center)
+		match instrument:
+			0:
+				draw_set_transform(center, 0.58)
+				var body := PackedVector2Array([
+					Vector2(-7, 8), Vector2(-7, 2), Vector2(-4, -2), Vector2(-2, -6),
+					Vector2(-2, -15), Vector2(2, -15), Vector2(2, -6), Vector2(4, -2),
+					Vector2(7, 2), Vector2(7, 8), Vector2(4, 12), Vector2(-4, 12)])
+				draw_colored_polygon(body, tint)
+				for x in [-1.5, 1.5]:
+					draw_line(Vector2(x, -13), Vector2(x, 8), Color("#214039"), 1.0, true)
+			1:
+				draw_set_transform(center, -0.52)
+				var horn := PackedVector2Array([
+					Vector2(-15, -2), Vector2(-4, -3), Vector2(5, -4), Vector2(14, -10),
+					Vector2(14, 10), Vector2(5, 4), Vector2(-4, 3), Vector2(-15, 2)])
+				draw_colored_polygon(horn, tint)
+				draw_line(Vector2(13, -8), Vector2(13, 8), Color("#5d3b2d"), 1.4, true)
+				for x in [-8, -3, 2]:
+					draw_circle(Vector2(x, 0), 0.85, Color("#5d3b2d"))
+			2:
+				draw_line(Vector2(-13, -9), Vector2(13, -9), tint, 2.0, true)
+				draw_line(Vector2(-13, -9), Vector2(-13, 11), tint, 1.4, true)
+				draw_line(Vector2(13, -9), Vector2(13, 11), tint, 1.4, true)
+				for x in [-8, 0, 8]:
+					var depth := 7.0 if x == 0 else 5.0
+					draw_line(Vector2(x, -9), Vector2(x, -4), tint, 1.0, true)
+					var bell := PackedVector2Array([
+						Vector2(x - 2, -5), Vector2(x + 2, -5),
+						Vector2(x + 4, depth), Vector2(x - 4, depth)])
+					draw_colored_polygon(bell, tint)
+		draw_set_transform(Vector2.ZERO)
 
 var model := Model.new()
 var arena := Arena.new()
@@ -272,7 +310,7 @@ func _wood(parent: Control, area: Rect2) -> TextureRect:
 	return wood
 
 func _glyph(parent: Control, index: int, at: Vector2, tint: Color) -> void:
-	var node := Glyph.new()
+	var node := InstrumentGlyph.new()
 	node.instrument = index
 	node.tint = tint
 	node.position = at
@@ -1495,7 +1533,7 @@ func _update_hud() -> void:
 		score_label.text = "击退  %d" % endless.clears
 		endless_experience.text = "%d 级    经验 %d / %d" % [endless.level, endless.experience, endless.needed()]
 		endless_area.text = endless.current_area()
-	hints.text = "乐器自动出招，左键踩拍可打出强音。" if endless != null else wave_info.hint
+	hints.text = "左键瞄准出招，踩准鼓点可打出强音。" if endless != null else wave_info.hint
 	var live := _live()
 	boss_hint.visible = live and fourth and boss.can_move() and boss.return_age < 0.0 and boss.folds == 0
 	hints.visible = live and not learning and not second and model.state == Model.State.PREPARE and not hints.text.is_empty()
@@ -1534,11 +1572,6 @@ func _update_hud() -> void:
 		transfer_titles[index].modulate = GOLD if selected else Color("#e1cfb7")
 		face.queue_redraw()
 		var value := clampf((model.ready_at[index] - model.time) / model.cooldown(index), 0.0, 1.0)
-		if endless != null:
-			if selected:
-				value = clampf((endless.manual_ready_at - model.time) / EndlessRun.MANUAL_COOLDOWN, 0.0, 1.0)
-			else:
-				value = clampf((endless.auto_ready_at[index] - model.time) / (model.cooldown(index) * endless.auto_interval_scale), 0.0, 1.0)
 		transfer_progress[index].size.x = 71.0 * value
 	feedback_label.text = feedback if model.time < feedback_end else ""
 	hud.queue_redraw()
@@ -1637,13 +1670,6 @@ func _process(delta: float) -> void:
 		if tutorial != null:
 			tutorial.observe(model)
 		for event in model.events:
-			if event.kind == "auto_note":
-				var shot: Model.Shot = event.shot
-				if arena.attack_pose == null or not arena.attack_pose.on_beat:
-					arena.attack_pose = shot
-				if not muted:
-					rehearsal_audio[shot.instrument].play()
-				continue
 			arena.push_event(event)
 			if event.kind in ["escort_cut", "escort_guard", "escort_block", "escort_hurt", "escort_brace", "escort_interrupt", "escort_checkpoint"]:
 				_escort_feedback(event.kind)
@@ -1933,6 +1959,7 @@ func _draw_chest_hud() -> void:
 		var fill := 222.0 * clampf(endless.experience / float(endless.needed()), 0.0, 1.0)
 		hud.draw_rect(Rect2(98, 122, fill, 4), GOLD)
 		hud.draw_style_box(_endless_label_skin, Rect2(969, 92, 168, 35))
+		hud.draw_style_box(_endless_label_skin, Rect2(972, 4, 193, 31))
 	if rehearsal != null or boss != null:
 		return
 	var start := Vector2(415, 64)

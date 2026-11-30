@@ -3,6 +3,7 @@ extends SceneTree
 const Stage = preload("res://stage.gd")
 const Model = preload("res://stage_model.gd")
 const Run = preload("res://endless_run.gd")
+const MapArt = preload("res://endless_map.gd")
 const Scene = preload("res://stage.tscn")
 var failures := 0
 var capture := "--capture" in OS.get_cmdline_user_args()
@@ -13,6 +14,7 @@ func _initialize() -> void:
 func _verify() -> void:
 	_pressure()
 	_capacity()
+	_manual_timing()
 	_first_build()
 	_long_run()
 	var path := "user://endless-flow-%d.cfg" % OS.get_process_id()
@@ -28,6 +30,16 @@ func _verify() -> void:
 		"The starting run opens at the lantern town with one instrument")
 	_check(stage.transfer[0].disabled and not stage.transfer[1].disabled and stage.transfer[2].disabled,
 		"The fight HUD marks the unowned instruments")
+	var landscape := stage.arena._endless_map
+	for prop in landscape.props_in_view():
+		if prop.texture != MapArt.BUILDINGS:
+			continue
+		var foot: Vector2 = prop.foot
+		_check(landscape.occluded_points(prop, PackedVector2Array([foot + Vector2(0, -60)])).size() == 1,
+			"A roof ahead of a nearby actor fades")
+		_check(landscape.occluded_points(prop, PackedVector2Array([foot + Vector2(0, 60)])).is_empty(),
+			"A roof behind the actor keeps its full opacity")
+		break
 	await _frame("town")
 	stage._process(0.10)
 	stage._pause()
@@ -39,17 +51,20 @@ func _verify() -> void:
 		stage._process(0.1)
 	run.monsters.clear()
 	run._spawn_at = 500.0
+	var approaching := run.spawn(run.position + Vector2(82, 0), 0)
+	stage._process(0.1)
+	_check(run.shots.is_empty() and run.notes == 0 and approaching.position.distance_to(run.position) < 82.0,
+		"An approaching enemy never causes an automatic shot")
 	run.phase = Model.PREP + 2.0 * Model.BEAT
-	run.spawn(run.position + Vector2(82, 0), 0)
-	run._auto_cast()
-	_check(run.shots.size() == 1 and run.notes == 0, "Suona automatically aims at a nearby enemy")
 	stage._reset_clock()
-	_click_at(Vector2(800, 420))
-	_check(run.shots.size() == 2 and run.notes == 1 and run.shots[1].on_beat, "Mouse aim and a timed shot work during auto cooldown")
-	_click_at(Vector2(800, 420))
-	_check(run.notes == 1 and run.manual_ready_at > run.time + Model.BEAT, "Manual cooldown rejects a repeat click")
+	_mouse_at(Vector2(800, 420), true)
+	_check(run.shots.size() == 1 and run.notes == 1 and run.shots[0].on_beat, "A timed mouse press fires one aimed shot")
+	_check(is_equal_approx(run.cooldown(1), 0.48) and run.ready_at[1] > run.time + 0.47,
+		"Suona uses its own base cooldown")
 	for step in range(8):
 		stage._process(0.1)
+	_mouse_at(Vector2(800, 420), false)
+	_check(run.notes == 1, "Holding the mouse across a cooldown does not fire again")
 	_check(run.clears == 1 and run.drops.size() == 1 and run.drops[0].value == 1, "Defeating a paper demon produces experience")
 	run.position = run.drops[0].position
 	run._drop(run.position, 16)
@@ -67,28 +82,42 @@ func _verify() -> void:
 	_key(KEY_3)
 	_check(run.unlocked == PackedByteArray([1, 1, 1]) and run.experience == 4 and run.state == Model.State.FIGHT
 		and run.phase == phase and run.monsters[0].position == survivor, "The third instrument unlocks and play resumes on the same tick")
-	run.auto_ready_at.fill(0.0)
-	var target := run.spawn(run.position + Vector2(61, 0), 2)
-	var before := run.shots.size()
-	run._auto_cast()
-	_check(run.shots.size() == before + 3 and run.notes == 1, "All three unlocked instruments play independently")
-	target.health = 0.0
+	stage.preferences.keys[4] = KEY_J
+	_key(KEY_3)
+	stage._reset_clock()
+	_key(KEY_J)
+	_check(run.notes == 2 and run.shots.back().instrument == 2, "The rebound attack key fires the selected instrument")
+	var bells_ready := run.ready_at[2]
+	_key(KEY_1)
+	_key(KEY_J)
+	_check(run.notes == 2, "Changing instruments cannot bypass the shared minimum interval")
+	for step in range(3):
+		stage._process(0.08)
+	stage._reset_clock()
+	_key(KEY_J)
+	_check(run.notes == 3 and run.shots.back().instrument == 0 and run.ready_at[2] == bells_ready,
+		"Pipa can fire while bells are cooling without changing their deadline")
+	_key(KEY_3)
+	for step in range(3):
+		stage._process(0.08)
+	stage._reset_clock()
+	_key(KEY_J)
+	_check(run.notes == 3 and run.ready_at[2] == bells_ready, "Returning to bells preserves their pending cooldown")
 	run.shots.clear()
 	run.monsters.clear()
-	run.position = Run.FOREST
-	stage._process(0.0)
+	_walk_to(stage, Run.FOREST)
 	_check(stage.endless_area.text == "松径", "Camera reaches the forest route")
 	await _frame("forest")
-	run.position = Run.THEATRE
-	stage._process(0.0)
+	_walk_to(stage, Run.THEATRE)
 	_check(stage.endless_area.text == "野外戏台", "Camera reaches the open-air theatre")
 	await _frame("theatre")
+	if capture:
+		await _capture_map_pressure(stage, run)
 	stage._lose_focus()
 	var survival := run.survival
 	stage._process(1.0)
 	_check(stage.paused and run.survival == survival, "Focus loss stops the survival timer")
 	stage._pause()
-	run.auto_ready_at.fill(INF)
 	run.stamina = 2
 	run.spawn(run.position, 0)
 	run.spawn(run.position, 0)
@@ -115,7 +144,7 @@ func _verify() -> void:
 	reopened.free()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	if failures == 0:
-		print("PASS endless: chapters stay separate, three districts, auto and manual, upgrades, contact, caps and save.")
+		print("PASS endless: three districts, manual attack and swapping, upgrades, contact, caps and save.")
 	quit(1 if failures else 0)
 
 func _pressure() -> void:
@@ -146,6 +175,38 @@ func _pressure() -> void:
 	run._resolve_chain_hits()
 	_check(second.health == 4.0 and run.best_chain == 1, "A flying defeated enemy can still damage the next enemy only once")
 
+func _walk_to(stage: Stage, destination: Vector2) -> void:
+	var run := stage.endless
+	for step in range(2000):
+		if run.position.distance_to(destination) <= 3.0:
+			break
+		run.tick(Model.STEP, run.position.direction_to(destination))
+	stage._process(0.0)
+	_check(run.position.distance_to(destination) <= 3.0
+		and stage.arena.projection.to_world(stage.arena.projection.to_screen(run.position)).distance_to(run.position) < 0.01,
+		"The map and aim follow a walked route without changing world position")
+
+func _capture_map_pressure(stage: Stage, run: Run) -> void:
+	var center := run.position
+	for index in range(48):
+		var angle := index * 2.39996
+		var distance := 95.0 + index * 6.1
+		run.spawn(center + Vector2.from_angle(angle) * distance, index % 3)
+		if index % 4 == 0:
+			run._drop(center + Vector2.from_angle(angle + 0.17) * (distance + 21.0), 1 + index % 3)
+	var window := run.view_rect()
+	run.spawn(Vector2(window.position.x - 47.0, center.y), 1)
+	stage._reset_clock()
+	stage._attack(Vector2(0.62, -0.78))
+	stage._process(0.095)
+	await _frame("crowd")
+	run.monsters.clear()
+	run.drops.clear()
+	run.shots.clear()
+	_walk_to(stage, Vector2(3310, 23))
+	await _frame("mist-edge")
+	_walk_to(stage, Run.THEATRE)
+
 func _capacity() -> void:
 	var run := Run.new()
 	run.survival = 390.0
@@ -164,6 +225,36 @@ func _capacity() -> void:
 		stored += drop.value
 	_check(run.drops.size() == Run.MAX_DROPS and stored == 700, "Merging capped drops preserves all experience")
 
+func _manual_timing() -> void:
+	var run := Run.new()
+	run.begin(false)
+	_check(is_equal_approx(run.cooldown(0), 0.32) and is_equal_approx(run.cooldown(1), 0.48)
+		and is_equal_approx(run.cooldown(2), 1.04), "Each instrument has the intended base cooldown")
+	for beat in range(3):
+		var note := run.cast(Vector2.RIGHT)
+		_check(note != null and note.on_beat and note.damage == (3.0 if beat == 2 else 2.0),
+			"Three accurate manual presses build up to ensemble damage")
+		run.tick(Model.BEAT)
+	run.tick(0.14)
+	var normal := run.cast(Vector2.RIGHT)
+	_check(normal != null and not normal.on_beat and normal.damage == 1.0, "An off-beat press still attacks")
+	run.unlocked[2] = 1
+	run.levels[2] = 2
+	run.levels[1] = 2
+	run.experience = run.needed()
+	run.state = Model.State.CHOOSE
+	_check(run.choose(1) and is_equal_approx(run.cooldown(1), 0.48 * 0.92),
+		"Quick Beat shortens manual cooldown")
+	run.tick(Model.BEAT)
+	run.phase = roundf(run.phase / Model.BEAT) * Model.BEAT
+	run.equipped = 2
+	var bells := run.cast(Vector2.RIGHT)
+	_check(bells != null and bells.on_beat and is_equal_approx(run.cooldown(2), 0.77 * 0.92),
+		"Bells keep their upgraded cooldown and accept a timed manual shot")
+	run.tick(0.5)
+	_check(run.events.any(func(event: Dictionary) -> bool: return event.kind == "echo"),
+		"A manually timed bell strike creates its earned echo")
+
 func _long_run() -> void:
 	var run := Run.new()
 	run._random.seed = 120
@@ -175,6 +266,11 @@ func _long_run() -> void:
 	for tick in range(ceil(215.0 / Model.STEP)):
 		if run.position.distance_to(route[point]) < 14.0:
 			point = (point + 1) % route.size()
+		if tick % 6 == 0 and Model.beat_near(run.phase):
+			for monster in run.monsters:
+				if monster.health > 0 and run.position.distance_to(monster.position) <= 193.0:
+					run.cast(run.position.direction_to(monster.position))
+					break
 		run.tick(Model.STEP, run.position.direction_to(route[point]))
 		if run.state == Model.State.CHOOSE:
 			run.choose(run.choices % 3)
@@ -242,12 +338,15 @@ func _click(button: Button) -> void:
 
 func _click_at(at: Vector2) -> void:
 	for down in [true, false]:
-		var event := InputEventMouseButton.new()
-		event.position = at
-		event.global_position = at
-		event.button_index = MOUSE_BUTTON_LEFT
-		event.pressed = down
-		root.push_input(event, true)
+		_mouse_at(at, down)
+
+func _mouse_at(at: Vector2, down: bool) -> void:
+	var event := InputEventMouseButton.new()
+	event.position = at
+	event.global_position = at
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.pressed = down
+	root.push_input(event, true)
 
 func _key(code: Key) -> void:
 	for down in [true, false]:

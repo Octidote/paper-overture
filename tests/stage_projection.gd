@@ -27,7 +27,7 @@ func _run() -> void:
 	scene.set_process(false)
 	scene._toggle_sound()
 	for index in range(3):
-		scene._new_round()
+		scene._start_story_battle()
 		var model := scene.model
 		model.tick(Model.PREP)
 		model.equipped = index
