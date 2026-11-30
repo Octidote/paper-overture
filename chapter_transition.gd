@@ -2,23 +2,18 @@ extends Node2D
 
 const CHEST = preload("res://assets/chest-stage.jpg")
 const LIFT = preload("res://assets/escort-lift.png")
+const CURTAIN = preload("res://assets/chapter-cutscene-curtain.png")
 const SIZE := Vector2(1250, 780)
 const FOLD_END := 0.42
 const CLOSE_END := 1.48
 const LOCK_END := 1.66
 const PUSH_START := 1.72
-const MATCH_START := 2.00
 const REVEAL_START := 2.08
-const MATCH_END := 2.24
 const STAND_START := 2.32
 const STAND_END := 2.70
 const GRIP_SETTLE := 2.74
 const PICKUP_END := 3.10
-const DIALOGUE_AT := 3.12
-const LEAP_START := 3.15
-const TITLE_START := 3.17
-const HANDOFF_START := 3.45
-const END := 3.85
+const END := 3.20
 const BRASS := Color("#dfae6c")
 const DARK := Color("#080a0e")
 const REAR := Vector2(480, 98)
@@ -32,6 +27,7 @@ const CASE_WIDTH := 78.0
 const CASE_DEPTH := 38.0
 const CASE_GRIP := Vector3(0, CASE_LENGTH + 28.0, 14)
 const CASE_CLASP := Vector3(-19, CASE_LENGTH * 0.5, 0)
+const CLASP_LIGHT := Vector2(625, 425)
 const GROUND_DEPTH := Vector2(-0.86, -0.24)
 const LIFT_HAND := Vector2(875, 600)
 const GRIP_FINGERS: Array[Vector2] = [
@@ -45,7 +41,8 @@ const GRIP_FINGERS: Array[Vector2] = [
 var stage_at := Vector2.ZERO
 var stage_scale := 1.0
 var elapsed := 0.0
-var landing_foot := Vector2.ZERO
+var clasp_push := 0.0
+var forest_ready := false
 
 func seek(seconds: float) -> void:
 	elapsed = clampf(seconds, 0.0, END)
@@ -63,12 +60,24 @@ func _camera(subject: Vector2, target: Vector2, zoom: float) -> Transform2D:
 	return Transform2D(0.0, Vector2.ONE * zoom, 0.0, target - subject * zoom)
 
 func _draw() -> void:
-	if elapsed >= FOLD_END and elapsed < REVEAL_START:
-		_draw_chest()
-	if elapsed >= MATCH_START:
+	if forest_ready:
+		return
+	if elapsed >= REVEAL_START:
 		_draw_lift()
-	elif elapsed >= LOCK_END:
-		_draw_match_light(chest_transform() * CLASP_REFLECTION)
+	elif elapsed >= FOLD_END:
+		_draw_chest()
+	_draw_curtain()
+
+func _draw_curtain() -> void:
+	if elapsed < 1.70 or elapsed > 2.59:
+		return
+	var span := CURTAIN.get_size() * 3000.0 / CURTAIN.get_width()
+	var closed := Vector2(-120, -62)
+	var at := Vector2(-span.x, -105).lerp(closed, smoothstep(1.70, REVEAL_START, elapsed))
+	if elapsed > REVEAL_START:
+		var lift := smoothstep(REVEAL_START, 2.59, elapsed)
+		at = closed.lerp(Vector2(-span.x, -690), lift)
+	draw_texture_rect(CURTAIN, Rect2(at, span), false)
 
 func _draw_chest() -> void:
 	var advance := clampf(inverse_lerp(FOLD_END, CLOSE_END, elapsed), 0.0, 1.0)
@@ -123,8 +132,6 @@ func _draw_chest() -> void:
 		draw_line(join - Vector2(span, 0), join + Vector2(span, 0), Color(1.0, 0.49, 0.20, 0.23 * seam), 10.0, true)
 		draw_line(join - Vector2(span, 0), join + Vector2(span, 0), Color(1.0, 0.75, 0.40, seam), 1.7, true)
 	draw_set_transform(Vector2.ZERO)
-	var match_fade := smoothstep(1.83, REVEAL_START, elapsed)
-	draw_rect(Rect2(Vector2.ZERO, SIZE), Color(DARK, match_fade))
 
 func _draw_lid_frame(lid: PackedVector2Array, outside: bool) -> void:
 	var trace := lid.duplicate()
@@ -184,20 +191,24 @@ func _draw_clasp(at: Vector2, closed: float) -> void:
 	if flash > 0:
 		draw_circle(tip - Vector2(0, 7), 18.0 * flash, Color(1.0, 0.65, 0.28, flash * 0.26), true, -1, true)
 
-func _draw_lift() -> void:
-	var light := smoothstep(MATCH_START, 2.43, elapsed)
-	var pose := _lift_pose()
+func _lift_view(pose: Dictionary) -> Transform2D:
 	var plate: Rect2 = pose.plate
 	var clasp: Vector2 = pose.base + _case_point(CASE_CLASP, pose.lean).rotated(pose.swing)
-	# Keep the two clasps aligned at the cut, then pull back to the traveler.
-	var pull := smoothstep(REVEAL_START, 2.60, elapsed)
-	var zoom := lerpf(2.55, 1.0, pull)
-	var focus := (chest_transform() * CLASP_REFLECTION).lerp(clasp, pull)
-	var view := _camera(clasp, focus, zoom)
-	if elapsed >= REVEAL_START:
-		draw_rect(Rect2(Vector2.ZERO, SIZE), DARK)
-	draw_texture_rect(LIFT, Rect2(view * plate.position, plate.size * zoom), false, Color(1, 1, 1, light))
-	var shadow_alpha: float = light * (1.0 - pose.lift)
+	var settle := smoothstep(2.62, END, elapsed)
+	var wide_zoom := SIZE.x / plate.size.x
+	var wide_anchor := (clasp - plate.position) * wide_zoom
+	var frame_point := (clasp + Vector2(-10, -2)).lerp(wide_anchor, settle).lerp(CLASP_LIGHT, clasp_push)
+	var zoom := lerpf(lerpf(1.07, wide_zoom, settle), 3.14, clasp_push)
+	return _camera(clasp, frame_point, zoom)
+
+func _draw_lift() -> void:
+	var pose := _lift_pose()
+	var plate: Rect2 = pose.plate
+	var view := _lift_view(pose)
+	var zoom := view.x.x
+	draw_rect(Rect2(Vector2.ZERO, SIZE), DARK)
+	draw_texture_rect(LIFT, Rect2(view * plate.position, plate.size * zoom), false)
+	var shadow_alpha: float = 1.0 - pose.lift
 	if shadow_alpha > 0.0:
 		var reach := CASE_LENGTH * sin(pose.lean)
 		var sole := CASE_DEPTH * cos(pose.lean)
@@ -211,26 +222,20 @@ func _draw_lift() -> void:
 		draw_set_transform_matrix(view * Transform2D(0.0, Vector2(CASE_WIDTH * 0.52, 4), 0.0, pose.ground))
 		draw_circle(Vector2.ZERO, 1.0, Color(0.031, 0.026, 0.027, 0.58 * shadow_alpha), true, -1.0, true)
 	draw_set_transform_matrix(view * Transform2D(pose.swing, pose.base))
-	_draw_case(pose.lean, light)
+	_draw_case(pose.lean, 1.0)
 	draw_set_transform(Vector2.ZERO)
 	if elapsed >= 2.60:
 		_draw_gripping_fingers(plate, view)
-	if elapsed < MATCH_END:
-		_draw_match_light(focus)
-	if elapsed >= LEAP_START:
-		var lip := Vector3(-CASE_WIDTH * 0.5, CASE_LENGTH - 30.0, 0)
-		_draw_paper_leap(view * (pose.base + _case_point(lip, pose.lean).rotated(pose.swing)))
 
 func _lift_pose() -> Dictionary:
 	var lean := PI * 0.5 * (1.0 - smoothstep(STAND_START, STAND_END, elapsed))
 	var lift := smoothstep(GRIP_SETTLE, PICKUP_END, elapsed)
-	var step := smoothstep(3.17, END, elapsed)
 	var swing := 0.043 * sin(smoothstep(3.04, 3.55, elapsed) * TAU)
 	var inset := Vector2(47, 55)
 	var plate := Rect2(-inset, SIZE + inset * 2)
 	var fist_on_plate := plate.size * LIFT_HAND / LIFT.get_size()
 	var ground := plate.position + fist_on_plate + Vector2(0, 38) - _case_point(CASE_GRIP, 0.0)
-	plate.position += Vector2(-21.0 * step, 38.0 * (1.0 - lift))
+	plate.position.y += 38.0 * (1.0 - lift)
 	var hand := plate.position + fist_on_plate
 	# Roll around the short edge on the ground, then pivot around the grip in the hand.
 	var base := ground if elapsed < STAND_END else hand - _case_point(CASE_GRIP, lean).rotated(swing)
@@ -289,37 +294,11 @@ func _draw_case(lean: float, opacity: float) -> void:
 	draw_polyline(handle, Color(BRASS, opacity), 2.7, true)
 	var lock := _case_points([CASE_CLASP + Vector3(-10, 8, 0), CASE_CLASP + Vector3(9, 8, 0),
 		CASE_CLASP + Vector3(9, -8, 0), CASE_CLASP + Vector3(-10, -8, 0)], lean)
-	draw_colored_polygon(lock, Color(BRASS, opacity))
-	draw_circle(_case_point(CASE_CLASP, lean), 2.6, Color(Color("#3c291e"), opacity), true, -1.0, true)
-
-func _draw_match_light(at: Vector2) -> void:
-	var shine := smoothstep(LOCK_END, 1.83, elapsed) * (1.0 - smoothstep(REVEAL_START, MATCH_END, elapsed))
-	draw_circle(at, 13.0, Color(BRASS, 0.11 * shine), true, -1.0, true)
-	draw_circle(at, 4.5, Color(BRASS, 0.72 * shine), true, -1.0, true)
-
-func _draw_paper_leap(source_foot: Vector2) -> void:
-	var glide := smoothstep(LEAP_START, 3.73, elapsed)
-	if glide <= 0.0:
-		return
-	var foot := _leap_foot(source_foot, glide)
-	var angle := lerpf(-0.30, 0.0, glide)
-	var scale_at_foot := lerpf(1.0, 0.82, glide)
-	var trail := PackedVector2Array()
-	for index in range(22):
-		var progress := float(index) / 21.0 * glide
-		trail.append(_leap_foot(source_foot, progress) - Vector2(0, 16))
-	draw_polyline(trail, Color(0.98, 0.60, 0.33, 0.22), 12.0, true)
-	draw_polyline(trail, Color("#edc487"), 1.8, true)
-	draw_set_transform(foot - Vector2(0, 21).rotated(angle) * scale_at_foot, angle, Vector2.ONE * scale_at_foot)
-	draw_colored_polygon(PackedVector2Array([Vector2(-18, 17), Vector2(-12, -7), Vector2(7, -11),
-		Vector2(12, 2), Vector2(20, 18), Vector2(1, 21)]), Color("#3b8a80"))
-	draw_line(Vector2(-12, 16), Vector2(14, 17), Color("#c9a875"), 2.3, true)
-	draw_circle(Vector2(0, -13), 7.0, Color("#dbc49d"), true, -1, true)
-	draw_line(Vector2(-9, -18), Vector2(8, -19), Color("#242523"), 5.0, true)
-	draw_set_transform(Vector2.ZERO)
-
-func _leap_foot(source_foot: Vector2, progress: float) -> Vector2:
-	return source_foot.lerp(landing_foot, progress) - Vector2(0, 112.0 * sin(progress * PI))
+	_textured_quad(lock, CHEST, Rect2(111, 668, 38, 28), CHEST_SOURCE, Color(BRASS, opacity))
+	draw_line(lock[0], lock[1], Color(BRASS.lightened(0.27), opacity), 1.2, true)
+	var keyhole := _case_point(CASE_CLASP, lean)
+	draw_circle(keyhole, 2.6, Color(Color("#3c291e"), opacity), true, -1, true)
+	draw_circle(keyhole + Vector2(-0.6, -0.8), 0.9, Color(BRASS.lightened(0.44), opacity), true, -1, true)
 
 func _at(quad: PackedVector2Array, u: float, v: float) -> Vector2:
 	# Use the ends' widths as reciprocal depth so atlas details do not shear.

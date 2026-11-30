@@ -10,6 +10,7 @@ const EDGE := Color("#a37649")
 const CAPTIONS := ["琵", "唢", "钟", "板", "鼓", "休", "接", "回"]
 const INSTRUMENT_EDGE := [Color("#8db8a1"), Color("#eab371"), Color("#c6b5e4")]
 const STAMP_TIME := 0.33
+const APPROACH_TIME := 0.35
 const SEAL_SHAPE := [Vector2(-33, -38), Vector2(33, -38), Vector2(38, -33), Vector2(38, 33),
 	Vector2(33, 38), Vector2(-33, 38), Vector2(-38, 33), Vector2(-38, -33)]
 const LANTERN := [Vector2(-23, -36), Vector2(23, -36), Vector2(38, -25), Vector2(41, 19),
@@ -35,8 +36,11 @@ func _draw() -> void:
 	var finale := _run.is_finale()
 	var beats := [Run.Voice.CLAPPER, Run.Voice.CLAPPER, Run.Voice.CLAPPER, Run.Voice.CLAPPER] if count_in else _run.chart()
 	var elapsed := _run.clock + _phase_offset
-	var nearest := roundi(elapsed / Model.BEAT)
-	var active := posmod(nearest, beats.size()) if nearest >= 0 and Model.beat_near(elapsed) else -1
+	var active := Run.beat_slot(elapsed, beats.size())
+	var upcoming := _run.next_open_beat(elapsed)
+	if _run.state == Run.State.WALK_RESPONSE:
+		_draw_walk_score(beats, elapsed, active, upcoming)
+		return
 	var gap := 116.0 if beats.size() == 8 else 144.0
 	var first := (size.x - gap * (beats.size() - 1)) * 0.5
 	var row := Vector2(first, 140)
@@ -59,29 +63,85 @@ func _draw() -> void:
 		var mark := row + Vector2(slot * gap, 0)
 		var voice: int = beats[slot] if count_in else _run.picks.get(slot, beats[slot])
 		var ready := slot == active
+		var demo_target := _run.state == Run.State.DEMO and voice == Run.Voice.OPEN
+		if demo_target:
+			voice = Run.Voice.CLAPPER
+		if upcoming >= 0 and slot == upcoming % beats.size():
+			_draw_approach(mark, upcoming * Model.BEAT - elapsed, 48.0, 21.0)
 		if finale:
 			_draw_lantern(mark, voice, ready or (just_stamped and slot == _run.stamped_slot))
 		else:
 			var age := stamp_age if _run.state == Run.State.RESPONSE and slot == _run.stamped_slot else INF
 			_draw_token(mark, voice, ready, age)
+		if demo_target:
+			_center_text("下一遍轮到你", mark + Vector2(0, 73), main_font, 21, GOLD)
 	_draw_heading()
+
+func _draw_approach(at: Vector2, before_beat: float, rim: float, travel: float) -> void:
+	if before_beat <= Model.WINDOW or before_beat > APPROACH_TIME:
+		return
+	var approach := inverse_lerp(APPROACH_TIME, Model.WINDOW, before_beat)
+	draw_arc(at, rim + travel * (1.0 - approach), 0, TAU, 48,
+		Color(GOLD, lerpf(0.32, 0.95, approach)), 2.1, true)
+
+func _draw_walk_score(beats: Array, elapsed: float, active: int, upcoming: int) -> void:
+	draw_texture_rect_region(LACQUER, Rect2(Vector2.ZERO, size), LACQUER_REGION)
+	var heading: String = Run.NAMES[_run.stop]
+	if _run.stop == Run.Venue.STONE_LAMP and _run.position.distance_to(Run.VENUES[Run.Venue.STAGE]) <= Run.JOIN_RADIUS:
+		heading = "灯棚前 · 接完这段"
+	_center_text("%s  ·  %d/%d" % [heading, _run.picks.size(), beats.count(Run.Voice.OPEN)],
+		Vector2(size.x * 0.5, 31), title_font, 24, GOLD)
+	var gap := 62.0
+	var row := Vector2((size.x - gap * (beats.size() - 1)) * 0.5, 63.0)
+	draw_line(row, row + Vector2(gap * (beats.size() - 1), 0), EDGE, 2.0, true)
+	var current := posmod(floori(elapsed / Model.BEAT), beats.size()) if elapsed >= 0.0 else -1
+	for slot in range(beats.size()):
+		var at := row + Vector2(gap * slot, 0)
+		var voice: int = _run.picks.get(slot, beats[slot])
+		var open := voice == Run.Voice.OPEN
+		var ready := slot == active
+		var rim := GOLD if open else EDGE
+		var face := Color("#3d2a21")
+		if voice <= Run.Voice.BELLS:
+			face = Color("#863e30")
+			rim = INSTRUMENT_EDGE[voice]
+		elif voice == Run.Voice.REST:
+			face = Color("#342f27")
+		elif voice == Run.Voice.ECHO:
+			face = Color("#25493f")
+			rim = Color("#87b4a0")
+		if upcoming >= 0 and slot == upcoming % beats.size():
+			_draw_approach(at, upcoming * Model.BEAT - elapsed, 23.0, 9.0)
+		if ready:
+			draw_arc(at, 23.0, 0, TAU, 36, Color(GOLD, 0.78), 1.7, true)
+			face = GOLD if open else face.lightened(0.24)
+		draw_circle(at, 19, rim, true, -1, true)
+		draw_circle(at, 17, face, true, -1, true)
+		_center_text(CAPTIONS[voice], at + Vector2(0, 7), main_font, 20, Color("#362417") if ready and open else IVORY)
+		if slot == current:
+			_polygon(at + Vector2(0, 25), PackedVector2Array([Vector2(0, -3), Vector2(4, 0),
+				Vector2(0, 3), Vector2(-4, 0)]), GOLD)
+	var hint := "金圈合拢时点左键，或按 %s" % _key
+	if elapsed < 0.0:
+		hint = "第 1 拍回放上一段的音" if _run.stop == Run.Venue.STONE_LAMP else "跟着同伴起拍"
+	elif _run.time < _run.message_until:
+		hint = _run.message
+	_center_text(hint, Vector2(size.x * 0.5, 105), main_font, 19, IVORY)
 
 func _draw_heading() -> void:
 	var heading := ""
 	var hint := ""
 	match _run.state:
 		Run.State.DEMO:
-			heading = "示范 %d/%d" % [_run.demo_round, Run.DEMO_ROUNDS]
-			hint = "记住同伴的拍子。写着「接」的拍位留给你。"
+			heading = "先听旅人"
+			hint = "听最后一拍落在哪里。"
 		Run.State.RESPONSE:
 			heading = "给空拍接一个音"
-			hint = "「接」亮起时，左键点画面补拍。也可按 %s。" % _key
+			hint = "「接」亮起时，点左键或按 %s。" % _key
 			match _run.stop:
-				Run.Venue.ALLEY:
-					heading = "酒旗巷 · 连拍"
-				Run.Venue.STONE_LAMP:
-					heading = "石灯街 · 回声"
-					hint = "「回」重放酒旗巷的音。「接」亮起时，点左键或按 %s。" % _key
+				Run.Venue.TEA:
+					heading = "轮到你"
+					hint = "金圈合拢时，点左键或按 %s。" % _key
 				Run.Venue.STAGE:
 					heading = "灯下合拍"
 			if _run.time < _run.message_until:

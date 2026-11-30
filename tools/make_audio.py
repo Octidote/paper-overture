@@ -100,6 +100,16 @@ def chest_drop(time):
     return body + wood + scraps
 
 
+def cutscene_rustle(time, duration):
+    if not 0.0 < time < duration:
+        return 0.0
+    frame = round(time * RATE)
+    envelope = math.sin(math.pi * time / duration) ** 2
+    low = grain(frame // 27) * 0.24 + grain(frame // 8) * 0.39
+    woven = grain(frame) * 0.37 + 0.21 * sine(118, time)
+    return envelope * (low + woven)
+
+
 def chapter_transition(time):
     floor = 0.0
     if 0 <= time < 0.42:
@@ -117,12 +127,31 @@ def chapter_transition(time):
         ring = 0.18 * sine(1392, strike) + 0.12 * sine(2167, strike) + 0.06 * sine(2791, strike)
         floor += 0.29 * wood_chain(strike) + ring * math.exp(-strike * 39)
         floor += (0.092 * sine(813, strike) + 0.033 * sine(1229, strike)) * math.exp(-strike * 4.5)
+    floor += 0.35 * cutscene_rustle(time - 1.70, 0.81)
     if time >= 2.55:
         floor += 0.24 * pluck(time - 2.55, 293.66) + 0.16 * pluck(time - 3.24, 440)
     if time >= 3.05:
         step = time - 3.05
         floor += 0.19 * chest_drop(step) + 0.08 * grain(round(time * RATE)) * math.exp(-step * 26)
     return floor
+
+
+def chapter_wing(time):
+    beat = 0.37 * cutscene_rustle(time, 0.28)
+    beat += 0.58 * cutscene_rustle(time - 0.14, 0.47)
+    if 0.22 < time < 0.61:
+        gust = time - 0.22
+        beat += 0.21 * sine(67, gust) * math.exp(-gust * 9) * min(1, gust / 0.045)
+    return beat
+
+
+def chapter_town(time):
+    strike = time - 0.38
+    if strike < 0:
+        return 0.0
+    partials = ((173, 0.30), (258, 0.12), (401, 0.14), (648, 0.08), (931, 0.04))
+    tail = sum(gain * sine(hz, strike) * math.exp(-strike * (3 + hz / 190)) for hz, gain in partials)
+    return min(1, strike / 0.030) * tail * min(1, max(0, (1.06 - time) / 0.13))
 
 
 def rehearsal_clapper(time):
@@ -198,4 +227,6 @@ if __name__ == "__main__":
         write_clip("wood-chain", 0.085, wood_chain)
         write_clip("chest-drop", 0.205, chest_drop)
     if not args.impact_only:
-        write_clip("chapter-transition", 3.85, chapter_transition)
+        write_clip("chapter-transition", 3.20, chapter_transition)
+        write_clip("chapter-wing", 0.71, chapter_wing)
+        write_clip("chapter-town", 1.06, chapter_town)

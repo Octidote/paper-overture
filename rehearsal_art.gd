@@ -141,7 +141,7 @@ func _spotlights(feet: Vector2, weight: float) -> void:
 		canvas.draw_set_transform(Vector2.ZERO)
 
 func _waypoint(run: Run) -> void:
-	var at := view.to_screen(run.destination())
+	var at := view.to_screen(run.street_marker())
 	var pulse := sin(run.time * 4.0) * 1.8
 	if at.x > 1160.0 or at.x < 100.0:
 		var right := at.x > 1160.0

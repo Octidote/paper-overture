@@ -21,6 +21,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	_check_lift_motion()
+	_check_subtitle_art()
 	stage = SCENE.instantiate() as Stage
 	stage.settings_path = "user://story-qa-%d.cfg" % OS.get_process_id()
 	stage.progress_path = "user://progress-qa-%d.cfg" % OS.get_process_id()
@@ -222,69 +223,73 @@ func _play_transition() -> void:
 	else:
 		_click(next)
 	_check(stage.chapter_view == Stage.ChapterView.TRANSITION and not stage._live(), "Next Chapter starts the cutscene once")
-	_check(stage.chapter_audio.playing == sound, "The cutscene respects the sound setting")
-	_check(is_equal_approx(stage.chapter_audio.stream.get_length(), Transition.END), "Music and picture share the cutscene length")
+	_check(not stage.wave_heading.visible, "The old chapter heading is hidden at the start of the cutscene")
+	_check(stage.chapter_audio.playing == sound, "The opening cue respects the sound setting")
+	_check(is_equal_approx(stage.chapter_audio.stream.get_length(), Transition.END), "Box and curtain cues match the opening shot")
 	_ticks(15)
 	_click(next)
 	_key(KEY_3)
 	_key(KEY_SPACE)
-	_check(stage.chapter_transition.elapsed > 0.0 and not stage.chapter_suspended, "Repeated input cannot restart the cutscene")
 	var stamp := stage.chapter_transition.elapsed
 	stage._lose_focus()
 	_ticks(20)
-	_check(stage.chapter_transition.elapsed == stamp and stage.chapter_suspended, "The cutscene freezes on focus loss")
-	_check(not sound or stage.chapter_audio.stream_paused, "The cutscene audio freezes on focus loss")
+	_check(stage.chapter_transition.elapsed == stamp and stage.chapter_suspended, "The opening freezes on focus loss")
+	_check(not sound or stage.chapter_audio.stream_paused, "The opening audio freezes on focus loss")
 	stage._gain_focus()
 	_ticks(1)
-	_check(stage.chapter_transition.elapsed > stamp and not stage.chapter_audio.stream_paused, "Focus gain resumes the cutscene")
+	_check(stage.chapter_transition.elapsed > stamp and not stage.chapter_audio.stream_paused, "Focus gain resumes the opening")
 	var preview: Model
 	if skip:
+		_key(KEY_ESCAPE)
+	elif "--skip-curtain" in OS.get_cmdline_user_args():
+		stage._process(Transition.REVEAL_START - stage.chapter_transition.elapsed)
+		_check(not stage.chapter_dialogue.visible, "The curtain can be skipped during the box sequence")
 		_key(KEY_ESCAPE)
 	else:
 		await _reach_dialogue()
 		if skip_dialogue:
-			stage._process(Dialogue.FADE_TIME + 0.02)
-			_check(stage.chapter_dialogue.visible and stage.chapter_dialogue.page == 0, "Esc can skip an open dialogue page")
 			_key(KEY_ESCAPE)
 		else:
 			await _read_dialogue()
-			if late_skip:
-				stage._process(3.62 - stage.chapter_transition.elapsed)
+			if stage.chapter_view == Stage.ChapterView.TRANSITION:
+				stage._process(0.15)
+				_check(stage.model.escort == null, "The forest model waits until the foreground pine covers the cut")
+				await _checkpoint("pine-entering")
+				stage._process(0.43)
 				preview = stage.model
 				_check_handoff(preview)
-				stage._lose_focus()
-				_ticks(20)
-				_key(KEY_ESCAPE)
-				_check(is_equal_approx(stage.chapter_transition.elapsed, 3.62) and stage.chapter_suspended,
-					"The scene blend and skip both wait while focus is lost")
-				_check(not sound or stage.chapter_audio.stream_paused, "Audio waits for focus during the scene blend")
-				stage._gain_focus()
-				_key(KEY_ESCAPE)
-			elif real_time:
-				var started := Time.get_ticks_msec()
-				stage.set_process(true)
-				while stage.chapter_view == Stage.ChapterView.TRANSITION and Time.get_ticks_msec() - started < 1700:
-					await process_frame
-				stage.set_process(false)
-				var seconds := (Time.get_ticks_msec() - started) / 1000.0
-				_check(absf(seconds - (Transition.END - Transition.DIALOGUE_AT)) <= 0.25,
-					"The live handoff resumes from the same pose")
-			else:
-				for checkpoint in [[3.23, "case-grip-swing"], [3.44, "handoff-jump"], [3.62, "handoff-mid"],
-						[3.78, "handoff-land"], [Transition.END + 0.01, "chapter-finished"]]:
-					stage._process(float(checkpoint[0]) - stage.chapter_transition.elapsed)
-					if checkpoint[1] == "handoff-jump":
-						_check(stage.chapter_caption.modulate.a > 0.0, "The chapter title appears during the landing")
-					elif checkpoint[1] == "handoff-mid":
-						preview = stage.model
-						_check_handoff(preview)
-					await _checkpoint(checkpoint[1])
+				await _checkpoint("handoff-forest")
+				if late_skip:
+					stage._lose_focus()
+					_ticks(20)
+					_key(KEY_ESCAPE)
+					_check(is_equal_approx(stage.chapter_dialogue.age, 0.58) and stage.chapter_suspended,
+						"Focus loss freezes the forest handoff and blocks skip input")
+					stage._gain_focus()
+					_key(KEY_ESCAPE)
+				elif real_time:
+					var started := Time.get_ticks_msec()
+					stage.set_process(true)
+					while stage.chapter_view == Stage.ChapterView.TRANSITION and Time.get_ticks_msec() - started < 1600:
+						await process_frame
+					stage.set_process(false)
+					_check(Time.get_ticks_msec() - started < 900, "The forest handoff finishes in real time")
+				else:
+					stage._process(Dialogue.FOREST_WIPE_END + 0.12 - stage.chapter_dialogue.age)
+					_check(stage.model.position == preview.escort.traveler + Vector2(-68, 45)
+						and not stage.wave_heading.visible and stage.model.phase == 0.0,
+						"The musician is already in the starting position as the HUD begins to fade in")
+					await _checkpoint("handoff-hud")
+					stage._process(0.12)
+					_check(not stage._live() and not stage.wave_heading.visible and stage.model.phase == 0.0,
+						"The forest stands still while the game HUD fades in")
+					stage._process(Dialogue.HANDOFF_TIME + 0.01 - stage.chapter_dialogue.age)
 	_check(stage.chapter_view == Stage.ChapterView.NONE and not stage.chapter_audio.playing
 		and not stage.chapter_dialogue.visible
 		and stage.model.escort != null and stage.model.escort.traveler.x == 0.0 and stage.model.state == Model.State.PREPARE
 		and stage.model.phase < Model.BEAT and stage.model.position == stage.model.escort.traveler + Vector2(-68, 45),
 		"Cutscene finish and skip both start the escort with the same count-in")
-	_check(preview == null or stage.model == preview, "The forest model stays in place when the blend ends")
+	_check(preview == null or stage.model == preview, "The forest model stays in place when the ceremony ends")
 	_check([game.position, game.phase, game.notes, game.equipped, game.lamps] == before, "The cutscene leaves the completed battle frozen")
 	await _checkpoint("escort-start")
 
@@ -292,56 +297,77 @@ func _reach_dialogue() -> void:
 	if real_time:
 		var started := Time.get_ticks_msec()
 		stage.set_process(true)
-		while not stage.chapter_dialogue.visible and Time.get_ticks_msec() - started < 4500:
+		while not stage.chapter_dialogue.visible and Time.get_ticks_msec() - started < 4550:
 			await process_frame
 		stage.set_process(false)
 	else:
-		for checkpoint in [[0.2, "folding"], [0.95, "lid-edge"], [1.19, "lid-lowering"],
-				[1.51, "lid-closed"], [1.88, "match-push"], [2.06, "handoff-box-clasp"],
-				[2.14, "handoff-small-clasp"], [2.32, "case-long-grounded"], [2.48, "case-long-rising"],
-				[2.64, "case-grip-approach"], [2.72, "case-grip-closed"], [2.88, "case-grip-lifting"],
-				[3.11, "case-long-carried"]]:
+		for checkpoint in [[0.2, "folding"], [1.19, "lid-lowering"], [1.54, "lid-closed"],
+				[1.89, "curtain-entering"], [2.08, "curtain-cut"], [2.37, "curtain-opening"],
+				[2.61, "case-rising"], [2.72, "case-grip-closed"], [2.88, "case-lifting"],
+				[3.13, "case-carried"]]:
 			stage._process(float(checkpoint[0]) - stage.chapter_transition.elapsed)
 			await _checkpoint(checkpoint[1])
-		stage._process(Transition.DIALOGUE_AT + 0.01 - stage.chapter_transition.elapsed)
-	_check(stage.chapter_dialogue.visible and stage.chapter_dialogue.page == 0 and stage.model.escort == null
-		and stage.chapter_caption.modulate.a == 0.0 and stage.chapter_transition.elapsed == Transition.DIALOGUE_AT,
-		"Portraits start after the pickup and before the player leap or chapter title")
+		stage._process(Transition.END + 0.01 - stage.chapter_transition.elapsed)
+	_check(stage.chapter_dialogue.visible and stage.chapter_dialogue.shot == Dialogue.Shot.TRAVELER_LINE
+		and stage.model.escort == null and not stage.chapter_audio.playing
+		and not stage.wave_heading.visible and stage.chapter_transition.elapsed == Transition.END,
+		"The first subtitle starts over the held case without starting the escort")
 
 func _read_dialogue() -> void:
 	var dialogue := stage.chapter_dialogue
-	stage._process(Dialogue.FADE_TIME * 0.5)
 	_key(KEY_ENTER)
-	_check(dialogue.page == 0, "An early press cannot skip the first page during its fade")
-	var ink := dialogue.opacity
+	_check(dialogue.shot == Dialogue.Shot.TRAVELER_LINE, "The held activation cannot skip the first subtitle")
+	stage._process(0.10)
+	var age := dialogue.age
 	stage._lose_focus()
 	stage._process(1.0)
 	_click_at(Vector2(550, 430))
 	_key(KEY_ESCAPE)
-	_check(dialogue.visible and dialogue.opacity == ink and dialogue.page == 0
-		and stage.chapter_transition.elapsed == Transition.DIALOGUE_AT, "Focus loss freezes the dialogue animation and input")
+	_check(dialogue.age == age and dialogue.shot == Dialogue.Shot.TRAVELER_LINE,
+		"Focus loss freezes dialogue and input")
 	stage._gain_focus()
-	_check(not sound or stage.chapter_audio.stream_paused, "Focus gain keeps the action audio paused while reading")
 	stage._process(1.0)
-	_check(dialogue.opacity == 1.0 and dialogue.page == 0 and stage.chapter_transition.elapsed == Transition.DIALOGUE_AT,
-		"The first line waits for the reader")
+	_check(dialogue.shot == Dialogue.Shot.TRAVELER_LINE and stage.chapter_transition.elapsed == Transition.END,
+		"The first subtitle waits for the reader")
 	await _checkpoint("dialogue-traveler")
 	_click_at(Vector2(550, 430))
 	_key(KEY_ENTER)
-	_check(dialogue.page == 1, "A mouse click turns one page even if Enter follows immediately")
-	stage._process(0.25)
+	_check(dialogue.shot == Dialogue.Shot.MOON_FLIGHT and dialogue.age == 0.0 and stage.chapter_audio.playing == sound,
+		"Clicking once starts the wing cue and blocks duplicate advancement")
+	stage._process(0.41)
+	var wing_age := dialogue.age
+	stage._lose_focus()
+	stage._process(1.0)
+	_check(dialogue.age == wing_age and (not sound or stage.chapter_audio.stream_paused),
+		"The wing motion and sound stop together on focus loss")
+	stage._gain_focus()
+	await _checkpoint("moon-climax")
+	if "--skip-crow" in OS.get_cmdline_user_args():
+		_key(KEY_ESCAPE)
+		return
+	stage._process(0.42)
+	_click_at(Vector2(550, 430))
+	_check(dialogue.shot == Dialogue.Shot.MOON_FLIGHT, "The wing shot blocks clicks throughout the cut")
+	await _checkpoint("moon-cleared")
+	stage._process(Dialogue.CROW_TIME)
+	stage._process(0.30)
+	_check(dialogue.shot == Dialogue.Shot.MUSICIAN_LINE, "The moon cut settles on the musician's subtitle")
 	await _checkpoint("dialogue-musician")
 	_key(KEY_ENTER)
-	_check(dialogue.page == 2, "Enter reveals the third line")
-	stage._process(0.25)
+	_check(dialogue.shot == Dialogue.Shot.TOWN_REVEAL and stage.chapter_audio.playing == sound,
+		"Enter starts the town reveal and its own cue")
+	stage._process(Dialogue.REFLECTION_START)
+	await _checkpoint("town-clasp")
+	stage._process(0.18)
+	await _checkpoint("town-reflection")
+	stage._process(Dialogue.TOWN_TIME)
+	stage._process(0.30)
+	_check(dialogue.shot == Dialogue.Shot.TOWN_LINE, "The wide town shot holds the last line")
 	await _checkpoint("dialogue-destination")
 	_click_at(Vector2(550, 430))
-	stage._process(Dialogue.FADE_TIME * 0.5)
-	_check(dialogue.visible and dialogue.opacity < 1.0 and stage.chapter_transition.elapsed == Transition.DIALOGUE_AT,
-		"The portraits fade out over the same held suitcase shot")
-	stage._process(Dialogue.FADE_TIME)
-	_check(not dialogue.visible and not stage.chapter_audio.stream_paused and stage.chapter_transition.elapsed == Transition.DIALOGUE_AT,
-		"The scene and audio resume from the held pose after the third line")
+	_key(KEY_ENTER)
+	_check(dialogue.shot == Dialogue.Shot.FOREST_HANDOFF and dialogue.age == 0.0 and stage.model.escort == null,
+		"The last line starts a single forest handoff")
 
 func _check_lift_motion() -> void:
 	var cut := Transition.new()
@@ -376,20 +402,40 @@ func _check_lift_motion() -> void:
 	var front_foot := Vector3(Transition.CASE_WIDTH * 0.5, 0, 0)
 	var carried_foot: Vector2 = carried.base + cut._case_point(front_foot, carried.lean).rotated(carried.swing)
 	_check(carried_foot.y < Transition.SIZE.y - 20.0, "The carried case stays fully inside the frame")
-	cut.seek(3.23)
+	cut.seek(Transition.END)
 	var swinging := cut._lift_pose()
 	var swing_grip: Vector2 = swinging.base + cut._case_point(Transition.CASE_GRIP, swinging.lean).rotated(swinging.swing)
 	_check(not is_zero_approx(swinging.swing) and swing_grip.is_equal_approx(swinging.hand),
 		"The swinging handle stays fixed at the grip point")
+	var plate: Rect2 = swinging.plate
+	var view := cut._lift_view(swinging)
+	var projected_case_bottom: Vector2 = view * (swinging.base + cut._case_point(front_foot, swinging.lean).rotated(swinging.swing))
+	_check((view * plate.position).length() < 0.1
+		and (view * Vector2(plate.end.x, plate.position.y)).distance_to(Vector2(Transition.SIZE.x, 0.0)) < 0.1
+		and projected_case_bottom.y < Transition.SIZE.y - 30.0, "The held pose keeps the full hat and case in the frame")
+	cut.clasp_push = 1.0
+	var clasp: Vector2 = swinging.base + cut._case_point(Transition.CASE_CLASP, swinging.lean).rotated(swinging.swing)
+	_check((cut._lift_view(swinging) * clasp).is_equal_approx(Transition.CLASP_LIGHT), "The clasp reaches the match-cut anchor")
 	cut.free()
+
+func _check_subtitle_art() -> void:
+	for cue in Dialogue.LINES:
+		for line: String in cue:
+			for index in range(line.length()):
+				_check(Dialogue.SUBTITLE_FONT.has_char(line.unicode_at(index)), "The offline subtitle font contains " + line[index])
+	var dialogue := Dialogue.new()
+	var view := dialogue._town_framing(Dialogue.REFLECTION_START)
+	_check((view.position + view.size * Dialogue.REFLECTION_FOCUS).is_equal_approx(Transition.CLASP_LIGHT),
+		"The water reflection begins at the same anchor as the clasp")
+	dialogue.free()
 
 func _check_handoff(preview: Model) -> void:
 	_check(stage.arena.visible and stage.chapter_transition.visible and not stage.arena.acting
-		and stage.chapter_transition.modulate.a > 0.0 and stage.chapter_transition.modulate.a < 1.0,
-		"The live forest draws beneath the fading cutscene without a count-in yet")
+		and stage.chapter_transition.forest_ready and not stage.wave_heading.visible,
+		"The forest is ready behind the pine wipe with no chapter caption")
 	_check(preview.escort != null and preview.escort.traveler.x == 0.0 and preview.phase == 0.0
-		and stage.chapter_transition.landing_foot.is_equal_approx(stage.arena.projection.to_screen(preview.position)),
-		"The paper leap points at the frozen player's starting foot position")
+		and preview.position == preview.escort.traveler + Vector2(-68, 45),
+		"Both characters are at their real starting positions before the count-in")
 	var equipped := preview.equipped
 	_key(KEY_3)
 	_key(KEY_SPACE)

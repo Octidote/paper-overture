@@ -10,6 +10,8 @@ const ForestArt = preload("res://forest_art.gd")
 const TownStreet = preload("res://town_street.gd")
 const Rehearsal = preload("res://town_rehearsal.gd")
 const RehearsalArt = preload("res://rehearsal_art.gd")
+const CurtainBoss = preload("res://curtain_boss.gd")
+const CurtainBossArt = preload("res://curtain_boss_art.gd")
 const REHEARSAL_FOOT_Y := 638.0
 const REHEARSAL_STAGE_Y := 702.0
 const GOLD := Color("#f9cf89")
@@ -36,6 +38,9 @@ var _town_street: TownStreet
 var rehearsal: Rehearsal
 var _rehearsal_art: RehearsalArt
 var _rehearsal_hits := PackedFloat64Array([-10.0, -10.0])
+var boss: CurtainBoss
+var boss_fraction := 0.0
+var _boss_art: CurtainBossArt
 var attack_pose: Model.Shot
 var ui_font: Font
 var effects: Array[Dictionary] = []
@@ -47,6 +52,18 @@ var show_practice_marker := false
 var beat_clock := 0.0
 var scenery_fold := 0.0
 var lamp_light := 1.0
+
+func use_boss(run: CurtainBoss) -> void:
+	boss = run
+	boss_fraction = 0.0
+	if run == null:
+		projection = StageProjection.new()
+		_boss_art = null
+	else:
+		projection = StageProjection.new(Vector2(167, 247), Vector2(1079, 247),
+			Vector2(1190, 576), Vector2(61, 576))
+		_boss_art = CurtainBossArt.new(self, projection, ui_font)
+	_paper_waves = PaperWaves.new(self, projection)
 
 func use_forest(enabled: bool) -> void:
 	if _town_street != null:
@@ -78,7 +95,7 @@ func follow_traveler(delta := 0.0) -> void:
 	else:
 		var on_stage := rehearsal.is_finale() and rehearsal.state != Rehearsal.State.STREET
 		var center := rehearsal.position + Vector2(-85 if on_stage else 116, 0)
-		var playing := rehearsal.is_playing()
+		var playing := rehearsal.is_playing_on_spot()
 		if playing:
 			var subject_y := rehearsal.destination().y if on_stage else rehearsal.position.y
 			var screen_y := REHEARSAL_STAGE_Y if on_stage else REHEARSAL_FOOT_Y
@@ -221,6 +238,11 @@ func _draw_scenery(incoming: PackedVector2Array) -> void:
 	draw_set_transform(Vector2.ZERO)
 
 func _draw() -> void:
+	if boss != null:
+		_boss_art.paint(boss, boss_fraction)
+		_draw_player()
+		_boss_art.foreground(boss)
+		return
 	if rehearsal != null:
 		_draw_rehearsal()
 		return
@@ -306,7 +328,7 @@ func _draw_escort_actor(actor: Dictionary, escort: Escort) -> void:
 
 func _draw_rehearsal() -> void:
 	_forest.paint(rehearsal.time, _town_street)
-	if rehearsal.is_playing():
+	if rehearsal.is_playing_on_spot():
 		draw_rect(Rect2(Vector2.ZERO, Vector2(TownStreet.FRAME)), Color("#0a090b3a"))
 	_rehearsal_art.paint(rehearsal)
 	var actors: Array[Dictionary] = [{"foot": model.position, "kind": -1},
@@ -314,17 +336,21 @@ func _draw_rehearsal() -> void:
 	_draw_depth_group(actors, _draw_rehearsal_actor)
 	_forest.foreground()
 	_rehearsal_art.draw_curtains(rehearsal, Vector2(TownStreet.FRAME))
+	var handoff := rehearsal.curtain_handoff()
+	if handoff > 0.0:
+		CurtainBossArt.curtains(self, 0.0, handoff)
 
 func _draw_rehearsal_actor(actor: Dictionary) -> void:
 	var index: int = actor.kind
 	if index < 0:
 		_draw_player()
 		return
-	var playing := rehearsal.state != Rehearsal.State.STREET
+	var marching := rehearsal.state == Rehearsal.State.WALK_RESPONSE
+	var playing := rehearsal.state != Rehearsal.State.STREET and not marching
 	var stride := sin(rehearsal.time * 15.4 + index) if rehearsal.companion_moving[index] else 0.0
 	var strike := 1.0 - smoothstep(0.0, 0.23, rehearsal.time - _rehearsal_hits[index])
 	if index == 0:
-		_forest.rehearsal_wayfarer(actor.foot, stride, playing, strike, rehearsal.bow, rehearsal.faces[index])
+		_forest.rehearsal_wayfarer(actor.foot, stride, playing, strike, rehearsal.bow, rehearsal.faces[index], marching)
 	else:
 		_rehearsal_art.drummer(actor.foot, stride, strike, rehearsal.bow, rehearsal.faces[index], playing or not rehearsal.recruited)
 
@@ -449,13 +475,17 @@ func _draw_mask(kind: int, flash: float, opacity: float, rim := Color("#fff1ba")
 func _draw_player() -> void:
 	var feet := projection.to_screen(model.position)
 	var scale_factor := projection.scale_at(model.position)
+	if boss != null:
+		scale_factor *= 1.27
 	var at := feet - Vector2(0, 12) * scale_factor
 	var pose := attack_pose
-	var equipped := pose.instrument if rehearsal != null and pose != null else model.equipped
+	var equipped := pose.instrument if (rehearsal != null or boss != null) and pose != null else model.equipped
 	if rehearsal != null:
 		at.y += rehearsal.bow * 6.0
 		if rehearsal.moving:
 			at.y -= absf(sin(rehearsal.time * 15.4)) * 2.6
+	elif boss != null and boss.moving:
+		at.y -= absf(sin(boss.time * 15.4)) * 3.3
 	var direction: Vector2 = pose.direction if pose != null else model.aim
 	var heading := feet.direction_to(projection.to_screen(model.position + direction * 32.0))
 	var progress := 1.0 if pose == null else clampf(pose.age / ATTACK_POSE_TIME, 0.0, 1.0)
@@ -465,7 +495,8 @@ func _draw_player() -> void:
 	draw_set_transform(feet, 0, Vector2(1.0, 0.46) * scale_factor)
 	draw_circle(Vector2.ZERO, 23.0, Color("#071711c2"))
 	draw_set_transform(Vector2.ZERO)
-	_floor_arc(model.position, 20.0, 0, TAU, 0, Color(tint, 0.72), 1.5)
+	if boss == null:
+		_floor_arc(model.position, 20.0, 0, TAU, 0, Color(tint, 0.72), 1.5)
 	if acting:
 		var until := ceilf(beat_clock / Model.BEAT) * Model.BEAT - beat_clock
 		if Model.beat_near(beat_clock):
@@ -477,7 +508,7 @@ func _draw_player() -> void:
 	var torso := at + heading * lean * scale_factor
 	if equipped == 2:
 		torso.y += 3.0 * release * smoothstep(0.08, 0.24, progress) * scale_factor
-	var bow_angle := rehearsal.bow * 0.19 if rehearsal != null else 0.0
+	var bow_angle := rehearsal.bow * 0.19 if rehearsal != null else boss.bow_weight() * 0.19 if boss != null else 0.0
 	draw_set_transform(torso, side * (release * 0.12 + bow_angle), Vector2(side, 1.0) * scale_factor)
 	paper(Color("#112b23"), [Vector2(-11, -4), Vector2(7, -4), Vector2(15, 13), Vector2(5, 17), Vector2(-16, 13)])
 	paper(Color("#3e876d"), [Vector2(-9, -7), Vector2(5, -8), Vector2(10, 7), Vector2(13, 11), Vector2(4, 14), Vector2(-15, 10)])

@@ -4,6 +4,7 @@ const Scene = preload("res://stage.tscn")
 const Stage = preload("res://stage.gd")
 const Run = preload("res://town_rehearsal.gd")
 const Model = preload("res://stage_model.gd")
+const Boss = preload("res://curtain_boss.gd")
 
 var stage: Stage
 var run: Run
@@ -50,7 +51,8 @@ func _check_chapter() -> void:
 	_walk_to(Run.VENUES[Run.Venue.TEA])
 	_key(KEY_ENTER)
 	_until(2.0 * Model.BEAT)
-	_check(run.state == Run.State.DEMO and run.demo_round == 1, "The first listening round is underway")
+	_check(run.state == Run.State.DEMO, "The first listening round is underway")
+	_wait_for(Run.State.RESPONSE, 180)
 	_key(KEY_ESCAPE)
 	_click(_find_button(stage.cover_copy, "返回主菜单"))
 	_click(_find_button(stage.cover_copy, "结束本局"))
@@ -63,19 +65,60 @@ func _check_chapter() -> void:
 	stage.preferences.keys[4] = KEY_J
 	stage.preferences.keys[5] = KEY_F
 	var mixed := await _play_arrangement([0, 1, 2], true)
-	_check(stage.model.state == Model.State.WON and stage._chapter_cleared == [1, 2, 3], "The completed performance saves chapter three")
+	_check(stage._chapter_cleared == [1, 2, 3], "The completed performance saves chapter three at reveal")
 	var restored := ConfigFile.new()
 	_check(restored.load(stage.progress_path) == OK and restored.get_value("story", "cleared_chapters") == [1, 2, 3]
 		and restored.get_value("story", "tea_demo_seen", false)
 		and restored.get_value("story", "test_preserved_value", 0) == 7, "Persist the clear and demo flag alongside existing progress")
-	await _frame("result")
+	await _check_boss_reveal(true)
 	_click(_find_button(stage.cover_copy, "重玩第三关"))
 	run = stage.rehearsal
-	_check(not run.recruited and run.lanterns == 0 and run.picks.is_empty() and run.tea_demo_seen,
+	_check(stage.boss == null and not run.recruited and run.lanterns == 0 and run.picks.is_empty() and run.tea_demo_seen,
 		"Replay resets the gathering and remembers the completed demo")
+	_reveal_from_bow()
+	await _check_boss_reveal(false)
+	_key(KEY_ESCAPE)
+	_check(stage.boss == null and stage.model.state == Model.State.READY and stage._chapter_cleared == [1, 2, 3],
+		"Declining with Escape returns to the title and retains the chapter-three clear")
+	_check(restored.load(stage.progress_path) == OK and restored.get_value("story", "cleared_chapters") == [1, 2, 3],
+		"Declining never records chapter four")
+	_reveal_from_bow()
+	await _check_boss_reveal(false)
+	_click(_find_button(stage.cover_copy, "返回主菜单"))
+	_check(stage.boss == null and stage.model.state == Model.State.READY, "The confirmation's return button declines the fight")
+	_reveal_from_bow()
+	await _check_boss_reveal(false)
+	_click(_find_button(stage.cover_copy, "挑战空面伶"))
+	_check(stage.boss.phase == Boss.Phase.READY and stage.boss.position == Boss.START and stage.boss.age == 0.0,
+		"Mouse confirmation starts a fresh count-in without replaying the reveal")
+	stage._start_rehearsal()
+	run = stage.rehearsal
 	var pipa := await _play_arrangement([0, 0, 0], false)
 	_check(mixed != pipa and mixed.size() == 7 and pipa.size() == 7, "Both routes play exactly one outro and sound different")
-	_click(_find_button(stage.cover_copy, "返回主菜单"))
+	await _check_boss_reveal(false)
+	if "--through-boss" in OS.get_cmdline_user_args() and stage.boss != null:
+		_key(KEY_ENTER)
+		var final_fight := stage.boss
+		_check(final_fight.phase == Boss.Phase.READY and final_fight.age == 0.0, "Enter confirms the focused challenge")
+		for index in range(floori(Boss.READY_TIME / Model.STEP)):
+			stage._process_boss(Model.STEP)
+		_check(final_fight.phase == Boss.Phase.READY, "The first sweep waits the full two beats after confirmation")
+		stage._process_boss(Model.STEP)
+		_check(final_fight.phase == Boss.Phase.MASK, "The first sweep begins after the two-beat count-in")
+		for index in range(4400):
+			if final_fight.can_parry(final_fight.age):
+				stage._reset_clock()
+				_key(stage.preferences.keys[4])
+			final_fight.tick(Model.STEP)
+			stage._process_boss(0.0)
+			if final_fight.phase == Boss.Phase.WON:
+				break
+		_check(stage._chapter_cleared == [1, 2, 3, 4] and stage.model.state == Model.State.WON,
+			"The chapter-three challenge leads through the complete boss fight")
+		_click(_find_button(stage.cover_copy, "返回选关"))
+		_click(_find_button(stage.cover_copy, "返回"))
+	else:
+		_click(_find_button(stage.cover_copy, "返回主菜单"))
 	_check(stage.rehearsal == null and stage.arena.rehearsal == null and stage.model.state == Model.State.READY, "Result returns to the normal title")
 	var progress_path := stage.progress_path
 	restored.set_value("story", "cleared_chapters", [1, 2])
@@ -96,8 +139,65 @@ func _check_chapter() -> void:
 		_check(run.state == Run.State.RESPONSE, "A demo flag or a legacy chapter-three clear skips the demo after launch")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(progress_path))
 	if failures == 0:
-		print("PASS chapter three: first-play demo, immediate starts, silent retries, echo, one outro and two arrangements. Driver: ", AudioServer.get_driver_name())
+		print("PASS chapter three: two finales, automatic reveal, frozen confirmation and chapter save. Driver: ", AudioServer.get_driver_name())
 	quit(1 if failures else 0)
+
+func _reveal_from_bow() -> void:
+	stage._start_rehearsal()
+	run = stage.rehearsal
+	run.state = Run.State.BOW
+	run.lanterns = 8
+	run.clock = Run.BOW_TIME
+	_tick(Vector2.ZERO)
+
+func _check_boss_reveal(check_inputs: bool) -> void:
+	var reveal := stage.boss
+	_check(reveal != null and reveal.phase == Boss.Phase.REVEAL and reveal.position == Boss.START
+		and stage.rehearsal == null and not stage.cover.visible and not stage.rehearsal_panel.visible,
+		"The bow automatically starts a clean boss reveal")
+	if reveal == null:
+		return
+	if check_inputs:
+		await _frame("boss-curtain-closed")
+		stage._process_boss(0.1)
+		_click_at(Vector2(450, 538))
+		_key(KEY_ENTER)
+		_check(reveal.phase == Boss.Phase.REVEAL and not stage.cover.visible, "Clicks and Enter cannot skip the reveal")
+		var paused_at := reveal.age
+		stage._lose_focus()
+		stage._process_boss(0.1)
+		_check(stage.paused and reveal.age == paused_at and (not sound or stage.boss_wipe.stream_paused),
+			"Losing focus freezes the reveal and its curtain cue")
+		stage._gain_focus()
+		_click(_find_button(stage.cover_copy, "继续"))
+		stage._process_boss(0.1)
+		_check(not stage.paused and reveal.age > paused_at and reveal.phase == Boss.Phase.REVEAL, "Continue resumes the same reveal")
+		for index in range(3):
+			stage._process_boss(0.1)
+		await _frame("boss-curtain-opening")
+	for index in range(12):
+		stage._process_boss(0.1)
+	_check(reveal.phase == Boss.Phase.AWAIT_CHALLENGE and stage.cover.visible, "The question appears after the curtain clears")
+	if not check_inputs:
+		await process_frame
+		return
+	await _frame("boss-challenge")
+	var at := reveal.time
+	var attack := stage.preferences.keys[4]
+	var held_enter := InputEventKey.new()
+	held_enter.keycode = KEY_ENTER
+	held_enter.physical_keycode = KEY_ENTER
+	held_enter.pressed = true
+	held_enter.echo = true
+	root.push_input(held_enter, true)
+	_click_at(Vector2(840, 570))
+	_key(attack)
+	for index in range(100):
+		reveal.tick(0.1, Vector2.RIGHT)
+		stage._process_boss(0.1)
+	_check(reveal.phase == Boss.Phase.AWAIT_CHALLENGE and reveal.time == at and reveal.age == 0.0
+		and reveal.position == Boss.START and reveal.stamina == 3 and reveal.folds == 0,
+		"After ten seconds, movement, attack and repeated Enter still leave the fight untouched")
 
 func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i]:
 	_walk_to(Run.VENUES[0])
@@ -114,28 +214,21 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 		_click(stage.lesson_sign)
 		var start_clock := run.clock
 		_click(stage.rehearsal_panel)
-		_check(run.state == Run.State.DEMO and run.demo_round == 1 and run.clock == start_clock and run.picks.is_empty(),
+		_check(run.state == Run.State.DEMO and run.clock == start_clock and run.picks.is_empty(),
 			"Left-click starts the first demo without filling a note")
 		await _frame("tea-demo-first")
-		var rounds := [[], []]
-		for index in range(650):
+		var heard: Array[Vector2i] = []
+		for index in range(480):
 			run.tick(Model.STEP, Vector2.ZERO)
-			var capture_second := false
 			if run.state == Run.State.DEMO:
-				rounds[run.demo_round - 1].append_array(run.notes)
-				capture_second = run.demo_round == 2 and rounds[1].size() == 1 and not run.notes.is_empty()
+				heard.append_array(run.notes)
 			stage._process_rehearsal(0.0)
-			if capture_second:
-				await _frame("tea-demo-second")
 			if run.state == Run.State.RESPONSE:
 				break
-		var claps := [Vector2i(Run.Voice.CLAPPER, 0), Vector2i(Run.Voice.CLAPPER, 0)]
-		_check(rounds == [claps, claps] and run.state == Run.State.RESPONSE and run.clock < Model.STEP,
-			"Two consecutive four-beat demos lead straight into the first playable beat")
-		var demo_progress := ConfigFile.new()
-		_check(demo_progress.load(stage.progress_path) == OK and demo_progress.get_value("story", "tea_demo_seen", false)
-			and demo_progress.get_value("story", "cleared_chapters") == [1, 2],
-			"Finishing the demo persists the flag without clearing the chapter")
+		var clap := Vector2i(Run.Voice.CLAPPER, 0)
+		_check(heard == [clap, clap, clap] and run.state == Run.State.RESPONSE and run.clock < Model.STEP
+			and not run.tea_demo_seen and not stage._tea_demo_seen,
+			"The traveler demonstrates the three hits once, then leaves the fourth beat to the player")
 	else:
 		_key(KEY_ENTER)
 		_check(run.state == Run.State.RESPONSE and run.clock == -Model.BEAT, "Replaying the tea house immediately opens the live score")
@@ -150,15 +243,27 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 		_key(KEY_ESCAPE)
 		_check(not stage.paused, "Esc resumes the same phrase")
 		_until(3.0 * Model.BEAT - 0.16)
+		_check(run.next_open_beat(run.clock) == 3 and Run.beat_slot(run.clock, 4) < 0,
+			"The preview ring can identify the upcoming note before it accepts input")
+		await _frame("tea-response-approach")
 		_click_chart_space(Vector2(-42, 140))
 		_check(run.picks.is_empty() and run.stamped_slot == -1 and run.message == "等「接」亮起", "An offbeat click outside the chart cannot stamp a note")
+		_until(4.0 * Model.BEAT + 0.025)
+		_check(run.state == Run.State.RESPONSE and run.picks.is_empty() and not run.tea_demo_seen,
+			"A missed first attempt continues with another live phrase")
 	_key(KEY_F)
-	_until(3.0 * Model.BEAT - 0.075)
+	_until((7.0 if check_inputs else 3.0) * Model.BEAT - 0.075)
+	_check(Run.beat_slot(run.clock, 4) == 3, "The target enters its shared visual and input window")
 	if check_inputs:
 		_click(stage.rehearsal_panel)
 	else:
 		_key(KEY_J)
 	_check(run.picks.get(3) == 0, "A chart click or the remapped key plays pipa inside the early window")
+	if check_inputs:
+		var demo_progress := ConfigFile.new()
+		_check(demo_progress.load(stage.progress_path) == OK and demo_progress.get_value("story", "tea_demo_seen", false)
+			and demo_progress.get_value("story", "cleared_chapters") == [1, 2],
+			"The first accepted note saves the tutorial without clearing the chapter")
 	_wait_for(Run.State.STREET, 170)
 	_check(run.stop == 1 and not run.recruited, "The tea house teaches the cue and does not recruit a member")
 	_walk_to(Vector2(4810, 80))
@@ -219,25 +324,28 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 		_key(KEY_J)
 	_wait_for(Run.State.STREET, 170)
 	_check(run.recruited and run.stop == Run.Venue.ALLEY and run.picks.is_empty(), "The drummer joins once after the inn phrase")
-	_walk_to(Vector2(5830, Run.street_y(5830) + 28.0))
-	_walk_to(Run.VENUES[Run.Venue.ALLEY])
-	_click_at(Vector2(610, 380))
-	_check(run.state == Run.State.RESPONSE and run.clock == -Model.BEAT, "The alley starts directly in live response")
+	_start_walk_phrase()
+	var trail_start := run.position
+	_check(stage.rehearsal_panel.get_rect() == Rect2(320, 94, 610, 120) and stage.transfer[0].visible
+		and not run.is_playing_on_spot(), "The compact score leaves the road and instrument controls visible")
 	_check(run.chart().find(Run.Voice.OPEN) == 1 and run.chart()[2] == Run.Voice.OPEN,
 		"The alley gives the player two consecutive beats")
-	_fill(1, voices[1], check_inputs)
-	_fill(2, voices[2], check_inputs)
-	_check(run.picks.size() == 2, "Both consecutive beats accept an input")
-	_fill(7, voices[0], check_inputs)
+	_hold_forward(true)
+	_fill(1, voices[1], check_inputs, true)
+	_fill(2, voices[2], check_inputs, true)
+	_check(run.picks.size() == 2 and run.position.x > trail_start.x + 100.0 and run.moving,
+		"Both consecutive beats accept input while the player moves")
+	if check_inputs:
+		await _frame("walking-alley")
+	_fill(5, voices[2], check_inputs, true)
+	_fill(7, voices[0], check_inputs, true)
+	_hold_forward(false)
 	_wait_for(Run.State.STREET, 170)
 	_check(run.stop == Run.Venue.STONE_LAMP and run.picks.is_empty(), "The alley leads to the stone lamp with no filled slots carried over")
-	_walk_to(Vector2(6400, Run.street_y(6400) + 28.0))
-	_walk_to(Run.VENUES[Run.Venue.STONE_LAMP])
-	_key(KEY_ENTER)
-	_check(run.state == Run.State.RESPONSE and run.clock == -Model.BEAT, "The stone lamp starts directly in live response")
+	_start_walk_phrase()
 	var echo_notes: Array[Vector2i] = []
 	for index in range(80):
-		run.tick(Model.STEP, Vector2.ZERO)
+		run.tick(Model.STEP, Vector2.RIGHT)
 		echo_notes.append_array(run.notes)
 		stage._process_rehearsal(0.0)
 		if not echo_notes.is_empty():
@@ -245,15 +353,33 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 	_check(echo_notes == [Vector2i(voices[1], 2)], "The stone lamp echoes the exact alley timbre and pitch")
 	if check_inputs:
 		await _frame("street-echo")
-	_fill(3, voices[2], check_inputs)
+	_hold_forward(true)
+	_fill(1, voices[0], check_inputs, true)
+	_fill(3, voices[2], check_inputs, true)
+	_fill(5, voices[0], check_inputs, true)
 	if check_inputs:
-		_until(8.0 * Model.BEAT + 0.2)
-		_check(run.picks == {3: voices[2]}, "The stone lamp keeps earlier inputs when the player misses a beat")
-	var next_round := 8 if check_inputs else 0
-	_fill(next_round + 5, voices[0], check_inputs)
-	_fill(next_round + 7, voices[1], check_inputs)
+		_hold_forward(false)
+		_walk_to(Vector2(7120, Run.street_y(7120) + 28.0))
+		_walk_to(Run.VENUES[Run.Venue.STAGE])
+		_check(run.state == Run.State.WALK_RESPONSE and run.picks.size() == 3 and not run.can_interact(),
+			"The traveling phrase and earlier notes remain at the final venue after a miss")
+		var before := run.clock
+		stage._lose_focus()
+		stage._process(0.25)
+		_click_at(Vector2(225, 348))
+		_check(stage.paused and run.clock == before and run.picks.size() == 3,
+			"Losing focus freezes the road phrase and prevents input")
+		_key(KEY_ESCAPE)
+		await _frame("walking-finale-wait")
+		var final_open := 7 + 8 * ceili((run.clock / Model.BEAT - 7.0) / 8.0)
+		_fill(final_open, voices[1], true)
+		_check(not run.moving, "A stopped player can complete the phrase without returning to its marker")
+	else:
+		_fill(7, voices[1], false, true)
+		_hold_forward(false)
 	_wait_for(Run.State.STREET, 170)
-	_check(run.stop == Run.Venue.STAGE and run.picks.is_empty(), "The troupe advances to the stage's own score")
+	_check(run.stop == Run.Venue.STAGE and run.picks.is_empty() and (not check_inputs or run.can_interact()),
+		"The stage can start from the final waiting position as soon as the road phrase ends")
 	_walk_to(Vector2(7120, Run.street_y(7120) + 28.0))
 	_walk_to(Run.VENUES[Run.Venue.STAGE])
 	for index in range(90):
@@ -305,18 +431,32 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 		_until(8.0 * Model.BEAT + 0.2)
 		_check(run.state == Run.State.RESPONSE and run.picks.size() == 2 and run.lanterns == 6,
 			"Missing the last live response keeps the first two lights and lets the player retry")
-	_fill(next_round + 7, voices[0], check_inputs)
+	_fill(15 if check_inputs else 7, voices[0], check_inputs)
 	_check(run.lanterns == 7 and run.state == Run.State.RESPONSE, "The last live response leaves one light for the outro")
 	if check_inputs:
 		_check(stage._chapter_cleared == [1, 2], "The chapter is not saved before the outro and bow")
 	var outro: Array[Vector2i] = []
 	var last_lantern_at := -1.0
+	var saw_lit_bow := false
+	var curtain_covered_stage := false
 	for index in range(880):
 		run.tick(Model.STEP, Vector2.ZERO)
 		if run.state == Run.State.OUTRO:
 			outro.append_array(run.notes)
 			if run.lanterns == 8 and last_lantern_at < 0.0:
 				last_lantern_at = run.clock
+		elif run.state == Run.State.BOW:
+			_check(stage.boss == null and stage.arena.boss == null, "The venue remains on the town stage throughout the bow")
+			if not saw_lit_bow and run.clock >= Run.BOW_TIME - 0.25:
+				saw_lit_bow = run.lanterns == 8 and run.curtain_handoff() == 0.0
+			if capture and check_inputs and saw_lit_bow and run.clock < Run.BOW_TIME - 0.25 + Model.STEP:
+				stage._process_rehearsal(0.0)
+				await _frame("late-bow-before-curtain")
+			if not curtain_covered_stage and run.curtain_handoff() >= 1.0:
+				curtain_covered_stage = true
+				if capture and check_inputs:
+					stage._process_rehearsal(0.0)
+					await _frame("curtain-covered-before-reveal")
 		stage._process_rehearsal(0.0)
 		if run.state == Run.State.BOW and run.clock < Model.STEP:
 			_check(not stage.rehearsal_panel.visible, "The score is hidden for the bow")
@@ -327,12 +467,35 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 	var expected := [drum, Vector2i(voices[2], 7), clap, Vector2i(voices[1], 9), drum, clap, Vector2i(voices[0], 12)]
 	_check(outro == expected and absf(last_lantern_at - 7.0 * Model.BEAT) < 2.0 * Model.STEP,
 		"The full outro uses the live arrangement and lights the eighth lantern on the last beat")
-	_check(run.state == Run.State.WON and run.lanterns == 8, "Only the completed performance and bow win the chapter")
+	_check(run.state == Run.State.WON and run.lanterns == 8 and saw_lit_bow,
+		"The trio bows with all eight lights before the full-screen curtain appears")
+	_check(curtain_covered_stage, "The curtain covers the old stage before the reveal starts")
 	print("REHEARSAL ", voices, ": ", snappedf(run.time, 0.1), " simulated seconds")
 	return outro
 
-func _fill(beat: int, voice: int, use_mouse: bool) -> void:
-	_until(beat * Model.BEAT)
+func _start_walk_phrase() -> void:
+	var marker := run.street_marker()
+	_walk_to(marker - Vector2(20, 0))
+	_check(run.state == Run.State.STREET and not run.can_interact(), "The road phrase is not an explicit venue interaction")
+	_hold_forward(true)
+	for index in range(70):
+		stage._process(Model.STEP)
+		if run.state == Run.State.WALK_RESPONSE:
+			break
+	_hold_forward(false)
+	_check(run.state == Run.State.WALK_RESPONSE and run.clock == -Model.BEAT and run.moving,
+		"Holding the move key automatically starts the phrase at its marker")
+
+func _hold_forward(pressed: bool) -> void:
+	var direction := InputEventKey.new()
+	direction.keycode = KEY_D
+	direction.physical_keycode = KEY_D
+	direction.pressed = pressed
+	Input.parse_input_event(direction)
+	Input.flush_buffered_events()
+
+func _fill(beat: int, voice: int, use_mouse: bool, walking := false) -> void:
+	_until(beat * Model.BEAT, walking)
 	_choose(voice)
 	if use_mouse:
 		_click_chart_space(Vector2(-42, 140))
@@ -349,11 +512,14 @@ func _walk_to(target: Vector2) -> void:
 		_tick(run.position.direction_to(target))
 	_check(false, "The street route should reach %s" % target)
 
-func _until(target: float) -> void:
+func _until(target: float, walking := false) -> void:
 	for index in range(1900):
 		if run.clock >= target:
 			return
-		_tick(Vector2.ZERO)
+		if walking:
+			stage._process(Model.STEP)
+		else:
+			_tick(Vector2.ZERO)
 	_check(false, "The musical clock should reach %s" % target)
 
 func _wait_for(target: Run.State, limit: int) -> void:

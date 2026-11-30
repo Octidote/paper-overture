@@ -273,7 +273,8 @@ func traveler(escort: Escort, time: float, moving: bool) -> void:
 	var flash := 0.63 if time < escort.protected_until and int(time * 21.0) % 2 == 0 else 0.0
 	_wayfarer(foot, scale_factor, stride, flash)
 
-func rehearsal_wayfarer(world: Vector2, stride: float, playing: bool, strike: float, bow: float, facing: float) -> void:
+func rehearsal_wayfarer(world: Vector2, stride: float, playing: bool, strike: float, bow: float,
+		facing: float, marching: bool) -> void:
 	var foot := _view.to_screen(world)
 	var scale_factor := _view.scale_at(world)
 	_canvas.draw_set_transform(foot, 0, Vector2(1, 0.46) * scale_factor)
@@ -281,10 +282,10 @@ func rehearsal_wayfarer(world: Vector2, stride: float, playing: bool, strike: fl
 	_canvas.draw_set_transform(Vector2.ZERO)
 	if playing:
 		draw_case(_canvas, foot + Vector2(-25, -10) * scale_factor, 0.105 * scale_factor)
-	_wayfarer(foot, scale_factor, stride, 0.0, playing, strike, bow, facing)
+	_wayfarer(foot, scale_factor, stride, 0.0, playing, strike, bow, facing, marching)
 
 func _wayfarer(foot: Vector2, scale_factor: float, stride: float, flash: float,
-		playing := false, strike := 0.0, bow := 0.0, facing := 1.0) -> void:
+		playing := false, strike := 0.0, bow := 0.0, facing := 1.0, marching := false) -> void:
 	var ink := Color("#2a2421")
 	var hurt := Color("#ffb390")
 	var robe := Color("#a96132").lerp(hurt, flash)
@@ -322,6 +323,11 @@ func _wayfarer(foot: Vector2, scale_factor: float, stride: float, flash: float,
 		return
 	var hand := Vector2(16, -17 + stride * 1.5)
 	_canvas.draw_line(Vector2(5, -23), hand, Color("#dbc396").lerp(hurt, flash), 5.0, true)
+	if marching:
+		var grip := Vector2(-15, -19 - 3 * strike)
+		_canvas.draw_line(Vector2(-7, -21), grip, skin, 3.5, true)
+		_canvas.draw_line(grip, grip + Vector2(-4, -10), Color("#895b38"), 3.5, true)
+		_canvas.draw_line(grip, grip + Vector2(-2 + (1.0 - strike) * 4, -11), Color("#e2ac6e"), 1.8, true)
 	draw_case(_canvas, body + (hand + Vector2(0.8, 0)) * orientation, 0.105 * scale_factor, facing * stride * 0.16)
 	_canvas.draw_circle(body + hand * orientation, 2.3 * scale_factor, skin, true, -1, true)
 

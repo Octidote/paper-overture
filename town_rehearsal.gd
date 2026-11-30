@@ -4,7 +4,7 @@ const Model = preload("res://stage_model.gd")
 const Escort = preload("res://escort_run.gd")
 const Gate = preload("res://town_gate.gd")
 
-enum State { STREET, DEMO, RESPONSE, COUNT_IN, OUTRO, BOW, WON }
+enum State { STREET, DEMO, RESPONSE, WALK_RESPONSE, COUNT_IN, OUTRO, BOW, WON }
 enum Voice { PIPA, SUONA, BELLS, CLAPPER, DRUM, REST, OPEN, ECHO }
 enum Venue { TEA, INN, ALLEY, STONE_LAMP, STAGE }
 
@@ -19,23 +19,23 @@ const NAMES := ["茶铺", "客栈", "酒旗巷", "石灯街", "灯棚"]
 const CHARTS := [
 	[Voice.CLAPPER, Voice.REST, Voice.CLAPPER, Voice.OPEN],
 	[Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.REST, Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.OPEN],
-	[Voice.DRUM, Voice.OPEN, Voice.OPEN, Voice.CLAPPER, Voice.DRUM, Voice.REST, Voice.CLAPPER, Voice.OPEN],
-	[Voice.ECHO, Voice.CLAPPER, Voice.REST, Voice.OPEN, Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.OPEN],
+	[Voice.DRUM, Voice.OPEN, Voice.OPEN, Voice.CLAPPER, Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.OPEN],
+	[Voice.ECHO, Voice.OPEN, Voice.REST, Voice.OPEN, Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.OPEN],
 	[Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.OPEN, Voice.DRUM, Voice.REST, Voice.CLAPPER, Voice.OPEN],
 ]
 const PITCHES := [
 	[0, 0, 0, 0],
 	[0, 0, 0, 0, 0, 7, 0, 12],
-	[0, 2, 4, 0, 0, 0, 0, 7],
-	[0, 0, 0, 4, 0, 7, 0, 9],
+	[0, 2, 4, 0, 0, 5, 0, 7],
+	[0, 2, 0, 4, 0, 7, 0, 9],
 	[0, 7, 0, 9, 0, 0, 0, 12],
 ]
 const ECHO_SLOT := 1
-const DEMO_ROUNDS := 2
 const PICKUP_BEATS := 4
 const BOW_TIME := 1.55
 const JOIN_RADIUS := 74.0
 const WALK_SPEED := 109.0
+const WALK_LEAD := 90.0
 
 var state := State.STREET
 var stop := Venue.TEA
@@ -43,14 +43,13 @@ var time := 0.0
 var clock := 0.0
 var position := START
 var direction := Vector2.RIGHT
-var companions := [START - Vector2(38, -6), VENUES[Venue.INN] + Vector2(35, -17)]
+var companions := [START + Vector2(31, -11), VENUES[Venue.INN] + Vector2(35, -17)]
 var companion_moving := [false, false]
 var faces := [1.0, -1.0]
 var moving := false
 var recruited := false
 var lanterns := 0
 var tea_demo_seen: bool
-var demo_round := 1
 var picks: Dictionary[int, int] = {}
 # Each note carries its sound and its pitch offset in semitones.
 var notes: Array[Vector2i] = []
@@ -82,42 +81,80 @@ func destination() -> Vector2:
 	return VENUES[stop]
 
 func can_interact() -> bool:
-	return state == State.STREET and position.distance_to(destination()) <= JOIN_RADIUS
+	return state == State.STREET and not is_walk_venue() and position.distance_to(destination()) <= JOIN_RADIUS
+
+func is_walk_venue() -> bool:
+	return stop in [Venue.ALLEY, Venue.STONE_LAMP]
+
+func street_marker() -> Vector2:
+	if is_walk_venue():
+		var start_x: float = VENUES[stop - 1].x + WALK_LEAD
+		return Vector2(start_x, street_y(start_x) + 24.0)
+	return destination()
 
 func is_finale() -> bool:
 	return stop == Venue.STAGE
+
+func curtain_handoff() -> float:
+	if state != State.BOW:
+		return 0.0
+	return smoothstep(BOW_TIME - 0.20, BOW_TIME - 0.05, clock)
 
 func chart() -> Array:
 	return CHARTS[stop]
 
 func is_playing() -> bool:
+	return is_playing_on_spot() or state == State.WALK_RESPONSE
+
+func is_playing_on_spot() -> bool:
 	return state in [State.DEMO, State.RESPONSE, State.COUNT_IN, State.OUTRO]
+
+func accepts_notes() -> bool:
+	return state in [State.RESPONSE, State.WALK_RESPONSE]
+
+static func beat_slot(sample: float, length: int) -> int:
+	var beat := roundi(sample / Model.BEAT)
+	return posmod(beat, length) if beat >= 0 and Model.beat_near(sample) else -1
+
+func next_open_beat(sample: float) -> int:
+	if not accepts_notes():
+		return -1
+	var beats := chart()
+	var first := maxi(0, ceili(sample / Model.BEAT))
+	for beat in range(first, first + beats.size()):
+		var slot := posmod(beat, beats.size())
+		if beats[slot] == Voice.OPEN and not picks.has(slot):
+			return beat
+	return -1
 
 func interact() -> bool:
 	if not can_interact():
 		return false
+	if is_finale():
+		_start_phrase(State.COUNT_IN)
+	elif stop == Venue.TEA and not tea_demo_seen:
+		_start_phrase(State.DEMO)
+	else:
+		_start_phrase(State.RESPONSE)
+	moving = false
+	return true
+
+func _start_phrase(next_state: State) -> void:
+	state = next_state
 	clock = -Model.BEAT
 	_next_beat = 0
 	_complete_at = INF
 	stamped_slot = -1
-	moving = false
 	message = ""
-	if is_finale():
-		state = State.COUNT_IN
-	elif stop == Venue.TEA and not tea_demo_seen:
-		state = State.DEMO
-	else:
-		state = State.RESPONSE
-	return true
+	message_until = 0.0
 
 func press(instrument: int, fraction: float) -> void:
-	if state != State.RESPONSE or instrument < Voice.PIPA or instrument > Voice.BELLS:
+	if not accepts_notes() or instrument < Voice.PIPA or instrument > Voice.BELLS:
 		return
 	var sample := clock + fraction
-	var beat := roundi(sample / Model.BEAT)
 	var beats := chart()
-	var slot := posmod(beat, beats.size())
-	if beat < 0 or not Model.beat_near(sample):
+	var slot := beat_slot(sample, beats.size())
+	if slot < 0:
 		_feedback("等「接」亮起")
 	elif beats[slot] != Voice.OPEN:
 		_feedback("这一拍休止" if beats[slot] == Voice.REST else "给同伴留一拍")
@@ -130,23 +167,31 @@ func press(instrument: int, fraction: float) -> void:
 		notes.append(Vector2i(instrument, PITCHES[stop][slot]))
 		if is_finale():
 			lanterns = 4 + picks.size()
+		elif stop == Venue.TEA:
+			tea_demo_seen = true
 		_feedback("接上了")
 		if picks.size() == beats.count(Voice.OPEN):
+			var beat := roundi(sample / Model.BEAT)
 			_complete_at = (beat - slot + beats.size()) * Model.BEAT
 
 func tick(dt: float, movement: Vector2) -> void:
 	time += dt
 	if state == State.STREET:
 		_walk(dt, movement)
+		if is_walk_venue() and position.x >= street_marker().x:
+			_start_phrase(State.WALK_RESPONSE)
 	elif state == State.BOW:
 		clock += dt
 		bow = sin(PI * clampf(clock / BOW_TIME, 0.0, 1.0))
 		if clock >= BOW_TIME:
 			state = State.WON
 	elif is_playing():
-		_arrange(dt)
+		if state == State.WALK_RESPONSE:
+			_walk(dt, movement)
+		else:
+			_arrange(dt)
 		clock += dt
-		if state == State.RESPONSE and clock >= _complete_at:
+		if accepts_notes() and clock >= _complete_at:
 			_finish_response()
 		while is_playing() and clock >= _next_beat * Model.BEAT:
 			_tick_beat()
@@ -164,19 +209,16 @@ func _tick_beat() -> void:
 	if _next_beat == beats.size():
 		match state:
 			State.DEMO:
-				if demo_round < DEMO_ROUNDS:
-					demo_round += 1
-					_enter_section(State.DEMO, beats.size())
-				else:
-					tea_demo_seen = true
-					_enter_section(State.RESPONSE, beats.size())
+				_enter_section(State.RESPONSE, beats.size())
 				return
 			State.OUTRO:
 				_enter_section(State.BOW, beats.size())
 				return
 	var slot := posmod(_next_beat, beats.size())
 	var voice: int = beats[slot]
-	if voice == Voice.CLAPPER or voice == Voice.DRUM:
+	if voice == Voice.OPEN and state == State.DEMO:
+		notes.append(Vector2i(Voice.CLAPPER, 0))
+	elif voice == Voice.CLAPPER or voice == Voice.DRUM:
 		notes.append(Vector2i(voice, 0))
 	elif voice == Voice.ECHO:
 		notes.append(_alley_echo)
@@ -197,13 +239,15 @@ func _finish_response() -> void:
 		return
 	if stop == Venue.ALLEY:
 		_alley_echo = Vector2i(picks[ECHO_SLOT], PITCHES[Venue.ALLEY][ECHO_SLOT])
+	var on_the_road := state == State.WALK_RESPONSE
 	var previous := stop
 	stop = (stop + 1) as Venue
 	state = State.STREET
 	picks.clear()
 	if previous == Venue.INN:
 		recruited = true
-	_reset_trail()
+	if not on_the_road:
+		_reset_trail()
 
 func _feedback(line: String) -> void:
 	message = line

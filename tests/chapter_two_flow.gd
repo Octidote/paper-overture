@@ -5,6 +5,8 @@ const Stage = preload("res://stage.gd")
 const Escort = preload("res://escort_run.gd")
 const Town = preload("res://town_street.gd")
 const Gate = preload("res://town_gate.gd")
+const Cutscene = preload("res://town_cutscene.gd")
+const Rehearsal = preload("res://town_rehearsal.gd")
 const SCENE = preload("res://stage.tscn")
 
 var stage: Stage
@@ -73,8 +75,7 @@ func _run() -> void:
 	_check(stage.model.state == Model.State.WON, "Bridge retry continues all the way into the town")
 	await _frame("checkpoint-victory")
 	_click_button("下一关")
-	_check(stage.rehearsal != null and stage.rehearsal.stop == 0 and not stage.rehearsal.recruited,
-		"Winning chapter two can continue directly into chapter three with the traveler")
+	await _check_town_cutscene()
 	stage._pause()
 	_click_button("返回主菜单")
 	_click_button("结束本局")
@@ -82,8 +83,154 @@ func _run() -> void:
 	stage._stop_audio()
 	await create_timer(0.10).timeout
 	if failures == 0:
-		print("PASS escort: threats, ward, both retries, two complete routes and checkpoint-to-town")
+		print("PASS escort: threats, ward, both routes and retries, town cutscene, and tea rehearsal entry")
 	quit(1 if failures else 0)
+
+func _check_town_cutscene() -> void:
+	var shot := stage.town_cutscene
+	var game := stage.model
+	var initial_notes := game.notes
+	var initial_instrument := game.equipped
+	_check(stage.chapter_view == Stage.ChapterView.TOWN and shot.shot == Cutscene.Shot.ARRIVAL,
+		"The mouse opens the town cutscene from the victory playbill")
+	var missing := ""
+	for line in Cutscene.LINES:
+		for text: String in line:
+			for character in text:
+				if not Cutscene.SUBTITLE_FONT.has_char(character.unicode_at(0)):
+					missing += character
+	_check(missing.is_empty(), "The offline subtitle font covers every glyph: " + missing)
+	_town_time(0.32)
+	await _frame("town-arrival")
+	_click(Vector2(600, 440))
+	_key(KEY_ENTER)
+	_key(KEY_1)
+	_check(shot.shot == Cutscene.Shot.ARRIVAL and game.notes == initial_notes and game.equipped == initial_instrument
+		and stage.rehearsal == null and not stage._live(), "Arrival blocks gameplay and early dialogue input")
+	_town_time(0.59)
+	await _frame("town-arch")
+	_until_town_shot(Cutscene.Shot.UNPACK)
+	_town_time(0.215)
+	await _frame("town-still")
+	_town_time(Cutscene.CHEST_CUE + 0.022)
+	_check(stage.chapter_audio.stream == Stage.TOWN_CHEST_AUDIO and stage.chapter_audio.playing != stage.muted,
+		"The stone contact is marked by one chest cue")
+	_town_time(Cutscene.CHEST_CUE + 0.095)
+	await _frame("town-landed")
+	_town_time(Cutscene.CLAPPER_CUE - 0.035)
+	_check(shot.age < Cutscene.CLAPPER_CUE and stage.chapter_audio.stream == Stage.TOWN_CHEST_AUDIO,
+		"The clapper cue waits for the visual accent")
+	_town_time(Cutscene.CLAPPER_CUE + 0.055)
+	_check(stage.chapter_audio.stream == Stage.TOWN_CLAPPER_AUDIO and stage.chapter_audio.playing != stage.muted,
+		"The gold accent sounds one clapper sample, with silence respected")
+	var cue_age := shot.age
+	stage._lose_focus()
+	await _frame("town-clap")
+	_process_ticks(18)
+	_click(Vector2(610, 382))
+	_check(shot.age == cue_age and (stage.muted or stage.chapter_audio.stream_paused),
+		"Focus loss freezes the cue, animation and input")
+	stage._gain_focus()
+	_check(not stage.chapter_audio.stream_paused, "Focus gain resumes the clapper sample")
+	_until_town_shot(Cutscene.Shot.TRAVELER_LINE)
+	_key(KEY_ENTER)
+	_check(shot.shot == Cutscene.Shot.TRAVELER_LINE, "New dialogue cannot be advanced by queued presses")
+	_process_ticks(36)
+	await _frame("town-traveler-line")
+	_click(Vector2(600, 440))
+	_click(Vector2(600, 440))
+	_key(KEY_ENTER)
+	_check(shot.shot == Cutscene.Shot.TEA_REVEAL, "Rapid input is blocked during the window light reveal")
+	_town_time(0.18)
+	await _frame("town-window-light")
+	_until_town_shot(Cutscene.Shot.MUSICIAN_LINE)
+	_process_ticks(36)
+	await _frame("town-musician-line")
+	_key(KEY_KP_ENTER)
+	_town_time(Cutscene.STREET_CUT + 0.026)
+	await _frame("town-lattice")
+	_check(stage.rehearsal != null and stage.rehearsal.time == 0.0 and not stage._live()
+		and stage.arena.transform.is_equal_approx(Transform2D.IDENTITY),
+		"The town is staged at its gameplay framing under the lattice and its clock is frozen")
+	_click(Vector2(600, 440))
+	_town_time(Cutscene.STREET_REST)
+	await _frame("town-settle")
+	while stage.chapter_view == Stage.ChapterView.TOWN and shot.age < Cutscene.HANDOFF_END + Model.STEP:
+		_process_ticks(1)
+	var normal := _rehearsal_entry()
+	_check(not normal.is_empty() and not stage.chapter_audio.playing and not shot.visible,
+		"Normal handoff enters the tea street and clears the cutscene")
+	await _frame("town-street")
+
+	for skip: Vector2i in [Vector2i(Cutscene.Shot.ARRIVAL, 15), Vector2i(Cutscene.Shot.UNPACK, 22),
+			Vector2i(Cutscene.Shot.TRAVELER_LINE, 32), Vector2i(Cutscene.Shot.TEA_REVEAL, 16),
+			Vector2i(Cutscene.Shot.MUSICIAN_LINE, 32), Vector2i(Cutscene.Shot.HANDOFF, 10),
+			Vector2i(Cutscene.Shot.HANDOFF, 72)]:
+		stage._start_escort(false)
+		stage.model.state = Model.State.WON
+		stage._arena_state_changed()
+		await process_frame
+		_key(KEY_ENTER)
+		_check(stage.chapter_view == Stage.ChapterView.TOWN, "Keyboard activates the focused next chapter button")
+		if skip.x >= Cutscene.Shot.TEA_REVEAL:
+			_until_town_shot(Cutscene.Shot.TRAVELER_LINE)
+			_process_ticks(35)
+			_key(KEY_ENTER)
+		if skip.x == Cutscene.Shot.HANDOFF:
+			_until_town_shot(Cutscene.Shot.MUSICIAN_LINE)
+			_process_ticks(35)
+			_key(KEY_ENTER)
+		else:
+			_until_town_shot(skip.x)
+		_process_ticks(skip.y)
+		_check(shot.shot == skip.x, "Esc is exercised from the requested shot")
+		if skip.x == Cutscene.Shot.HANDOFF and shot.age >= Cutscene.STREET_CUT:
+			_check(stage.rehearsal != null and not stage._live(), "Late skip starts with the town staged")
+		_key(KEY_ESCAPE)
+		_check(_rehearsal_entry() == normal and not stage.chapter_audio.playing,
+			"Skipping preserves the same initial town state")
+	stage._start_rehearsal()
+	_check(_rehearsal_entry() == normal, "Direct entry uses the same initial town state")
+	for index in range(240):
+		if stage.rehearsal.can_interact():
+			break
+		var direction := stage.rehearsal.position.direction_to(Rehearsal.VENUES[Rehearsal.Venue.TEA])
+		stage.rehearsal.tick(Model.STEP, direction)
+	_key(KEY_ENTER)
+	_check(stage.rehearsal.state == Rehearsal.State.DEMO
+		and stage.rehearsal.picks.is_empty(), "The cinematic clapper does not consume the tea demo")
+	await _frame("town-tea-demo")
+
+func _until_town_shot(wanted: Cutscene.Shot) -> void:
+	for index in range(480):
+		if stage.town_cutscene.shot == wanted:
+			return
+		_process_ticks(1)
+	_check(false, "Town cutscene reached the expected shot")
+
+func _town_time(time: float) -> void:
+	var cutscene := stage.town_cutscene
+	var current := cutscene.shot
+	while cutscene.shot == current and cutscene.age < time and not stage.chapter_suspended:
+		_process_ticks(1)
+
+func _rehearsal_entry() -> Array:
+	var run := stage.rehearsal
+	if run == null or not stage._live():
+		return []
+	_check(run.position == Rehearsal.START and run.state == Rehearsal.State.STREET
+		and run.stop == Rehearsal.Venue.TEA and not run.recruited and not run.tea_demo_seen
+		and stage.arena.transform.is_equal_approx(Transform2D.IDENTITY),
+		"The third chapter starts at the gate with the traveler and the tea demo available")
+	return [run.position, run.companions.duplicate(), run.clock, run.time, run.stop, run.recruited, run.tea_demo_seen]
+
+func _key(code: Key) -> void:
+	for pressed in [true, false]:
+		var event := InputEventKey.new()
+		event.keycode = code
+		event.physical_keycode = code
+		event.pressed = pressed
+		root.push_input(event, true)
 
 func _traveler_frames() -> void:
 	var game := stage.model
