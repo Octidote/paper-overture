@@ -12,6 +12,8 @@ const GATE_LAYER := 2
 
 var footprints: Array[PackedVector2Array] = []
 var rehearsal_layout := false
+var endless_layout := false
+var street_anchor := origin()
 var _camera := Camera3D.new()
 var _foreground := SubViewport.new()
 var _foreground_camera := Camera3D.new()
@@ -85,7 +87,7 @@ func _flush_boxes() -> void:
 	_box_builders.clear()
 
 func follow(view: ForestProjection) -> void:
-	var center := view.to_world(Vector2(FRAME) * 0.5) - origin()
+	var center := view.to_world(Vector2(FRAME) * 0.5) - street_anchor
 	if center.is_equal_approx(_view_center):
 		return
 	_view_center = center
@@ -93,7 +95,7 @@ func follow(view: ForestProjection) -> void:
 	var rise := ForestProjection.STRETCH.y
 	_camera.position = target + Vector3(0.0, rise, sqrt(1.0 - rise * rise)) * 1300.0
 	_camera.look_at(target)
-	if gate_in_view():
+	if not endless_layout and gate_in_view():
 		_foreground_camera.transform = _camera.transform
 		_foreground.render_target_update_mode = UPDATE_ONCE
 	render_target_update_mode = UPDATE_ONCE
@@ -107,6 +109,9 @@ func _paper_material(tone: Color, pattern: int) -> ShaderMaterial:
 	return material
 
 func _build() -> void:
+	if endless_layout:
+		_build_endless_court()
+		return
 	var gate := _group(Vector2.ZERO, Gate.YAW)
 	_gate_mesh = true
 	for side: float in [-1.0, 1.0]:
@@ -142,6 +147,14 @@ func _build() -> void:
 	_house(Vector2(654, 249) + court, 107.0, 79.0, 55.0, PI, false)
 	if rehearsal_layout:
 		_build_rehearsal_street()
+
+func _build_endless_court() -> void:
+	_house(Vector2(-304, -254), 173.0, 105.0, 94.0, -0.08, true)
+	_house(Vector2(-87, -309), 167.0, 93.0, 78.0, 0.0, false)
+	_house(Vector2(122, -299), 166.0, 83.0, 82.0, 0.05, true)
+	_house(Vector2(320, -220), 151.0, 85.0, 70.0, 0.11, false)
+	_house(Vector2(-302, 250), 139.0, 83.0, 65.0, PI, false)
+	_house(Vector2(295, 251), 147.0, 92.0, 84.0, PI, true)
 
 func _build_rehearsal_street() -> void:
 	var facades := [Vector4(970, 145, 87, 68), Vector4(1140, 164, 107, 109),

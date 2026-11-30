@@ -23,6 +23,8 @@ class Monster:
 	var inertia := 1.0
 	var stun := 0.0
 	var chain: Chain
+	var health := 1.0
+	var vanish_at := INF
 
 class Chain:
 	var contacts: Dictionary = {}
@@ -49,6 +51,7 @@ class Shot:
 	var guarded_traveler := false
 	var hits: Dictionary = {}
 	var chain: Chain
+	var damage := 1.0
 
 var state: State = State.READY
 var time := 0.0
@@ -169,6 +172,11 @@ func cast(direction: Vector2, fraction := 0.0) -> Shot:
 	var stamp := time + fraction
 	if state != State.FIGHT or stamp + 0.000001 < ready_at[equipped] or stamp + 0.000001 < last_fire + 0.21:
 		return null
+	ready_at[equipped] = stamp + cooldown(equipped)
+	last_fire = stamp
+	return _timed_shot(direction, stamp, fraction)
+
+func _timed_shot(direction: Vector2, stamp: float, fraction: float) -> Shot:
 	if direction.length_squared() > 0.01:
 		aim = direction.normalized()
 	var beat_index := roundi((phase + fraction) / BEAT)
@@ -185,8 +193,6 @@ func cast(direction: Vector2, fraction := 0.0) -> Shot:
 			ensemble = true
 	else:
 		combo = 0
-	ready_at[equipped] = stamp + cooldown(equipped)
-	last_fire = stamp
 	var result := _make_shot(equipped, position, aim, hit_beat, ensemble)
 	shots.append(result)
 	if equipped == 2 and levels[2] == 2 and hit_beat:
@@ -254,6 +260,7 @@ func _advance_shots(dt: float) -> void:
 		var echo := _make_shot(2, base.origin, base.direction, false, false)
 		echo.range_px = base.range_px * 0.70
 		echo.force = base.force * 0.40
+		echo.damage = base.damage * 0.65
 		echo.chain = base.chain
 		echo.echo = true
 		shots.append(echo)
@@ -274,7 +281,7 @@ func _advance_shots(dt: float) -> void:
 				escort.hit_knot(self)
 		var targets: Array[Monster] = []
 		for monster in monsters:
-			if not shot.hits.has(monster.id) and contains(shot, monster):
+			if monster.health > 0.0 and not shot.hits.has(monster.id) and contains(shot, monster):
 				targets.append(monster)
 		if shot.instrument == 0 and levels[0] > 0 and targets.size() > 1:
 			targets.sort_custom(func(a: Monster, b: Monster) -> bool:
@@ -295,40 +302,8 @@ func _advance_shots(dt: float) -> void:
 			shots.remove_at(index)
 
 func _advance_monsters(dt: float) -> void:
-	for monster in monsters:
-		monster.stun = maxf(0.0, monster.stun - dt)
-		var walk := Vector2.ZERO
-		if escort != null:
-			walk = escort.walk(self, monster)
-		elif monster.stun <= 0.0:
-			walk = monster.position.direction_to(LAMP) * monster.speed
-		var next_position := monster.position + (monster.velocity + walk) * dt
-		monster.position = escort.threat_motion(monster, next_position) if escort != null else next_position
-		monster.velocity *= exp(-2.95 * dt)
-	for leader in monsters:
-		var speed := leader.velocity.length()
-		if speed < 185.0 or leader.chain == null:
-			continue
-		for other in monsters:
-			if other == leader or leader.chain.contacts.has(other.id):
-				continue
-			var offset := other.position - leader.position
-			if (
-				offset.length() > leader.radius + other.radius + 4.0
-				or leader.velocity.dot(offset) <= 0.0
-				or other.velocity.length() > speed * 0.72
-			):
-				continue
-			if not _push(other, leader.velocity + offset * 5.0, speed * leader.chain.transfer, leader.chain, Color("#ffe5a4")):
-				leader.chain.contacts[other.id] = true
-				continue
-			leader.chain.contacts[leader.id] = true
-			leader.chain.contacts[other.id] = true
-			leader.chain.count += 1
-			best_chain = maxi(best_chain, leader.chain.count)
-			score += 5
-			leader.velocity *= 0.78
-			events.append({"kind": "chain", "position": other.position, "count": leader.chain.count, "chain": leader.chain})
+	_move_monsters(dt, LAMP)
+	_resolve_chain_hits()
 	if escort != null:
 		escort.finish(self)
 		return
@@ -350,6 +325,44 @@ func _advance_monsters(dt: float) -> void:
 	monsters = survivors
 	if lamps == 0 and not practicing:
 		state = State.LOST
+
+func _move_monsters(dt: float, target: Vector2) -> void:
+	for monster in monsters:
+		monster.stun = maxf(0.0, monster.stun - dt)
+		var walk := Vector2.ZERO
+		if escort != null:
+			walk = escort.walk(self, monster)
+		elif monster.stun <= 0.0 and monster.health > 0.0:
+			walk = monster.position.direction_to(target) * monster.speed
+		var next_position := monster.position + (monster.velocity + walk) * dt
+		monster.position = escort.threat_motion(monster, next_position) if escort != null else next_position
+		monster.velocity *= exp(-2.95 * dt)
+
+func _resolve_chain_hits() -> void:
+	for leader in monsters:
+		var speed := leader.velocity.length()
+		if speed < 185.0 or leader.chain == null:
+			continue
+		for other in monsters:
+			if other == leader or other.health <= 0.0 or leader.chain.contacts.has(other.id):
+				continue
+			var offset := other.position - leader.position
+			if (
+				offset.length() > leader.radius + other.radius + 4.0
+				or leader.velocity.dot(offset) <= 0.0
+				or other.velocity.length() > speed * 0.72
+			):
+				continue
+			if not _push(other, leader.velocity + offset * 5.0, speed * leader.chain.transfer, leader.chain, Color("#ffe5a4")):
+				leader.chain.contacts[other.id] = true
+				continue
+			leader.chain.contacts[leader.id] = true
+			leader.chain.contacts[other.id] = true
+			leader.chain.count += 1
+			best_chain = maxi(best_chain, leader.chain.count)
+			score += 5
+			leader.velocity *= 0.78
+			events.append({"kind": "chain", "position": other.position, "count": leader.chain.count, "chain": leader.chain})
 
 func tick(dt: float, move := Vector2.ZERO) -> void:
 	if state != State.FIGHT and state != State.PREPARE:

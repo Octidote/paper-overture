@@ -10,6 +10,7 @@ func _check_scene() -> void:
 	var stage = SCENE.instantiate()
 	var config_path := OS.get_temp_dir().path_join("paper-overture-settings-%d.cfg" % OS.get_process_id())
 	stage.settings_path = config_path
+	stage.endless_record_path = ""
 	root.add_child(stage)
 	stage.set_process(false)
 	await process_frame
@@ -21,8 +22,8 @@ func _check_scene() -> void:
 	if not _check_menu_hover(stage):
 		return
 	_key(KEY_TAB)
-	if not _focus_is("守台试炼"):
-		_fail("Tab did not reach the trial entry.")
+	if not _focus_is("无尽模式"):
+		_fail("Tab did not reach the endless entry.")
 		return
 	_key(KEY_TAB)
 	if not _focus_is("设置"):
@@ -124,17 +125,17 @@ func _check_scene() -> void:
 	_key(KEY_TAB)
 	_key(KEY_TAB)
 	_key(KEY_ENTER)
-	if stage.model.state != Model.State.PREPARE or stage.cover.visible or stage.model.wave_count() != 5:
+	if stage.model.state != Model.State.PREPARE or stage.cover.visible or stage.endless == null:
 		_fail("Starting a round failed to show the playable scene.")
 		return
 	if stage.title_backdrop.is_processing():
-		_fail("Title motion kept processing after entering the trial.")
+		_fail("Title motion kept processing after entering endless mode.")
 		return
 	stage.model.tick(Model.PREP)
 	stage._arena_state_changed()
 	_key(KEY_F)
-	if stage.model.equipped != 0 or stage.model.notes != 0:
-		_fail("The rebound key did not equip the instrument or also fired an attack.")
+	if stage.model.equipped != 1 or stage.model.notes != 0:
+		_fail("The locked pipa should not equip or fire via a rebound key.")
 		return
 	await create_timer(0.10).timeout
 	stage._pause()
@@ -142,7 +143,7 @@ func _check_scene() -> void:
 		_fail("Pausing did not freeze the round and stop the backing track.")
 		return
 	_click(stage.transfer[2])
-	if stage.model.equipped != 0 or stage.model.notes != 0:
+	if stage.model.equipped != 1 or stage.model.notes != 0:
 		_fail("A paused click passed through to the battle HUD.")
 		return
 	_click(_button(stage.cover_copy, "设置"))
@@ -153,7 +154,7 @@ func _check_scene() -> void:
 	_key(KEY_3)
 	_key(KEY_ESCAPE)
 	await process_frame
-	if stage.showing_settings or not stage.paused or not _focus_is("设置") or stage.model.equipped != 0:
+	if stage.showing_settings or not stage.paused or not _focus_is("设置") or stage.model.equipped != 1:
 		_fail("Closing Settings should return to Pause without applying combat input.")
 		return
 	await create_timer(0.10).timeout
@@ -163,6 +164,7 @@ func _check_scene() -> void:
 	if not stage.muted or stage.drum.playing:
 		_fail("Muted mode retained audible playback.")
 		return
+	stage.endless.experience = stage.endless.needed()
 	stage.model.state = Model.State.CHOOSE
 	stage._arena_state_changed()
 	var options: Array[Button] = []
@@ -173,16 +175,20 @@ func _check_scene() -> void:
 		_fail("The interval did not create a three-card chooser.")
 		return
 	_click(options[0])
-	if stage.model.levels[0] != 1 or stage.model.wave != 1 or stage.model.state != Model.State.PREPARE or stage.cover.visible:
-		_fail("Clicking a card did not advance to the next count-in.")
+	if stage.endless.unlocked[0] == 0 or stage.endless.level != 2 or stage.model.state != Model.State.FIGHT or stage.cover.visible:
+		_fail("Clicking an endless card did not resume combat.")
 		return
-	stage.model.state = Model.State.WON
+	_key(KEY_F)
+	if stage.model.equipped != 0 or stage.model.notes != 0:
+		_fail("The unlocked pipa did not equip via the rebound key.")
+		return
+	stage.model.state = Model.State.LOST
 	stage._arena_state_changed()
 	for node in stage.cover_copy.get_children():
 		if node is Button and node.text == "再来一局":
 			_click(node)
 			break
-	if stage.model.levels[0] != 0 or stage.model.wave != 0 or stage.model.lamps != 3:
+	if stage.endless.level != 1 or stage.endless.unlocked != PackedByteArray([0, 1, 0]) or stage.endless.stamina != 5:
 		_fail("Restart did not reset the round.")
 		return
 	options.clear()
@@ -282,7 +288,7 @@ func _check_menu_hover(stage) -> bool:
 		_fail("Tab should take focus and remove red from the old button under the pointer.")
 		return false
 	_key(KEY_DOWN)
-	if not _focus_is("守台试炼"):
+	if not _focus_is("无尽模式"):
 		_fail("Arrow key navigation should work with the pointer parked on another button.")
 		return false
 	_move_pointer(settings_center + Vector2(1, 0))

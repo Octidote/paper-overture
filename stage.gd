@@ -20,6 +20,7 @@ const Escort = preload("res://escort_run.gd")
 const Rehearsal = preload("res://town_rehearsal.gd")
 const RehearsalScore = preload("res://rehearsal_score.gd")
 const CurtainBoss = preload("res://curtain_boss.gd")
+const EndlessRun = preload("res://endless_run.gd")
 const PlayerSettings = preload("res://player_settings.gd")
 const CHEST_UI = preload("res://assets/chest-interface.png")
 const OPERA_UI = preload("res://assets/opera-ui.png")
@@ -57,7 +58,7 @@ const WALK_CHART_SIZE := Vector2(610, 120)
 const INSTRUMENT_ROW_Y := 728.0
 const FINALE_INSTRUMENT_ROW_Y := 166.0
 
-enum Mode { TRIAL, STORY }
+enum Mode { ENDLESS, STORY }
 enum ChapterView { NONE, TRANSITION, TOWN, FINALE }
 
 var model := Model.new()
@@ -80,6 +81,7 @@ var chapter_audio: AudioStreamPlayer
 var escort_audio: AudioStreamPlayer
 var rehearsal: Rehearsal
 var boss: CurtainBoss
+var endless: EndlessRun
 var boss_snap: AudioStreamPlayer
 var boss_wipe: AudioStreamPlayer
 var rehearsal_audio: Array[AudioStreamPlayer] = []
@@ -87,10 +89,14 @@ var rehearsal_panel: RehearsalScore
 var _seal_paper := _atlas_piece(OPERA_UI, VERMILION_ART)
 var _jade_paper := _atlas_piece(OPERA_UI, JADE_ART)
 var _playbill_paper := _atlas_piece(OPERA_UI, PLAYBILL_ART)
+var _endless_label_skin := _paper_skin(_jade_paper, Color(0.60, 0.62, 0.55))
 var settings_sound: Button
 var settings_display: Button
 var settings_path := "user://settings.cfg"
 var progress_path := "user://story_progress.cfg"
+var endless_record_path := "user://endless_record.cfg"
+var best_survival := 0
+var best_endless_clears := 0
 var preferences := PlayerSettings.new()
 var _settings_page := 0
 var _capture_key := -1
@@ -109,6 +115,8 @@ var score_label: Label
 var feedback_label: Label
 var hints: Label
 var boss_hint: Label
+var endless_experience: Label
+var endless_area: Label
 var lesson_sign: Panel
 var lesson_heading: Label
 var lesson_instruction: Label
@@ -132,7 +140,7 @@ var fullscreen := false
 var confirming_exit := false
 var story_intro := false
 var showing_chapters := false
-var mode := Mode.TRIAL
+var mode := Mode.ENDLESS
 var tutorial: Tutorial
 var accumulator := 0.0
 var last_tick_usec := 0
@@ -146,6 +154,7 @@ var meter_time := 0.0
 func _ready() -> void:
 	_load_settings()
 	_load_story_progress()
+	_load_endless_record()
 	font_main = load("res://assets/text.woff2") if ResourceLoader.exists("res://assets/text.woff2") else ThemeDB.fallback_font
 	font_title = load("res://assets/title.woff2") if ResourceLoader.exists("res://assets/title.woff2") else font_main
 	font_main.fallbacks = [preload("res://assets/rehearsal-guide-sans.ttf")]
@@ -284,6 +293,8 @@ func _build_hud() -> void:
 	hints.add_theme_constant_override("shadow_offset_y", 2)
 	boss_hint = _label(hud, "袖口翻白时，点左键", Rect2(349, 48, 552, 33), 20, GOLD, true)
 	boss_hint.hide()
+	endless_experience = _label(hud, "", Rect2(99, 93, 231, 28), 15, PAPER)
+	endless_area = _label(hud, "", Rect2(970, 94, 167, 28), 18, PAPER, true, true)
 	lesson_sign = _paper_sheet(hud, Rect2(391, 104, 468, 68))
 	lesson_sign.hide()
 	lesson_heading = _label(lesson_sign, "", Rect2(13, 7, 442, 25), 15, VERMILION, true, true)
@@ -467,6 +478,35 @@ func _save_story_progress() -> void:
 	if config.save(progress_path) != OK:
 		push_warning("Could not save the local story progress.")
 
+func _load_endless_record() -> void:
+	var config := ConfigFile.new()
+	if endless_record_path.is_empty() or config.load(endless_record_path) != OK:
+		return
+	var elapsed: Variant = config.get_value("record", "tenths", 0)
+	var defeated: Variant = config.get_value("record", "clears", 0)
+	if elapsed is int and defeated is int:
+		best_survival = maxi(0, elapsed)
+		best_endless_clears = maxi(0, defeated)
+
+func _record_endless_clear() -> void:
+	var elapsed := floori(endless.survival * 10.0)
+	if elapsed < best_survival or (elapsed == best_survival and endless.clears <= best_endless_clears):
+		return
+	best_survival = elapsed
+	best_endless_clears = endless.clears
+	if endless_record_path.is_empty():
+		return
+	var config := ConfigFile.new()
+	config.set_value("record", "tenths", best_survival)
+	config.set_value("record", "clears", best_endless_clears)
+	if config.save(endless_record_path) != OK:
+		push_warning("Could not save the endless record.")
+
+static func _elapsed(tenths: int, precise := false) -> String:
+	var whole := floori(tenths / 10.0)
+	var caption := "%02d:%02d" % [floori(whole / 60.0), whole % 60]
+	return caption + ".%d" % (tenths % 10) if precise else caption
+
 func _live() -> bool:
 	return chapter_view == ChapterView.NONE and not paused and not showing_settings \
 		and not _awaiting_boss_challenge() and model.state in [Model.State.PREPARE, Model.State.FIGHT]
@@ -480,7 +520,12 @@ func _reset_clock() -> void:
 
 func _new_round() -> void:
 	_reset_run()
-	mode = Mode.TRIAL
+	mode = Mode.ENDLESS
+	endless = EndlessRun.new()
+	model = endless
+	arena.model = model
+	arena.use_endless(endless)
+	arena.transform = Transform2D.IDENTITY
 	model.begin()
 	_begin_run()
 
@@ -499,6 +544,11 @@ func _reset_run(keep_transition := false) -> void:
 	if boss != null:
 		boss = null
 		arena.use_boss(null)
+		arena.position = STAGE_AT
+		arena.scale = Vector2.ONE * STAGE_SCALE
+	if endless != null:
+		endless = null
+		arena.use_endless(null)
 		arena.position = STAGE_AT
 		arena.scale = Vector2.ONE * STAGE_SCALE
 	if chapter_view != ChapterView.NONE and not keep_transition:
@@ -626,7 +676,7 @@ func _return_menu() -> void:
 	_begin_run()
 
 func _retry_result() -> void:
-	if mode == Mode.TRIAL:
+	if endless != null:
 		_new_round()
 	elif boss != null:
 		_start_boss()
@@ -814,15 +864,19 @@ func _set_exit_confirmation(value: bool) -> void:
 func _select_upgrade(index: int) -> void:
 	if not model.choose(index):
 		return
-	feedback = ""
-	arena.clear_effects()
-	model.events.clear()
+	if endless == null:
+		feedback = ""
+		arena.clear_effects()
+		model.events.clear()
 	_arena_state_changed()
 	_reset_clock()
-	_drum_resume()
+	if _live():
+		_drum_resume()
 
 func _equip(index: int) -> void:
 	if not _live() or (boss != null and not boss.can_move()):
+		return
+	if endless != null and endless.unlocked[index] == 0:
 		return
 	if model.equipped != index:
 		arena.attack_pose = null
@@ -1070,7 +1124,7 @@ func _title_cover(focus_settings: bool) -> void:
 	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cover_copy.add_child(title)
 	var start := _menu_button(cover_copy, "剧情模式", Rect2(81, 390, 246, 48), _toggle_chapters)
-	var trial := _menu_button(cover_copy, "守台试炼", Rect2(81, 445, 246, 48), _new_round)
+	var trial := _menu_button(cover_copy, "无尽模式", Rect2(81, 445, 246, 48), _new_round)
 	var settings := _menu_button(cover_copy, "设置", Rect2(81, 500, 246, 48), _toggle_settings)
 	_link_menu_focus([start, trial, settings])
 	_focus_menu_button.call_deferred(settings if focus_settings else start)
@@ -1091,6 +1145,9 @@ func _focus_menu_button(button: Variant) -> void:
 func _result_cover() -> void:
 	if boss != null:
 		_boss_result_cover()
+		return
+	if endless != null:
+		_endless_result_cover()
 		return
 	var won := model.state == Model.State.WON
 	var story := mode == Mode.STORY
@@ -1126,6 +1183,20 @@ func _result_cover() -> void:
 	_menu_button(cover_copy, "返回主菜单", Rect2(489, 359, 192, 51), _return_menu)
 	_focus_menu_button.call_deferred(retry)
 
+func _endless_result_cover() -> void:
+	_paper_sheet(cover_copy, Rect2(134, 85, 692, 378))
+	_fold_corner(cover_copy, Vector2(822, 89), 23.0, FOLD)
+	_label(cover_copy, "气力耗尽", Rect2(155, 114, 650, 70), 46, INK, true, true)
+	_rect(cover_copy, Rect2(197, 207, 566, 1), Color("#97513971"))
+	var survived := _elapsed(floori(endless.survival * 10.0), true)
+	_label(cover_copy, "存活 %s     击退 %d" % [survived, endless.clears], Rect2(163, 220, 634, 57), 28, VERMILION, true, true)
+	_label(cover_copy, "最佳纪录  %s  ·  击退 %d" % [_elapsed(best_survival, true), best_endless_clears],
+		Rect2(163, 285, 634, 43), 18, INK, true)
+	var replay := _menu_button(cover_copy, "再来一局", Rect2(279, 355, 192, 51), _retry_result)
+	var back := _menu_button(cover_copy, "返回主菜单", Rect2(489, 355, 192, 51), _return_menu)
+	_link_menu_focus([replay, back])
+	_focus_menu_button.call_deferred(replay)
+
 func _boss_challenge_cover() -> void:
 	_paper_sheet(cover_copy, Rect2(-55, 53, 320, 348))
 	_fold_corner(cover_copy, Vector2(261, 57), 23.0, FOLD)
@@ -1159,7 +1230,9 @@ func _fold_corner(parent: Control, top_right: Vector2, width: float, tint: Color
 
 func _upgrade_cover() -> void:
 	_label(cover_copy, "挑一张强化", Rect2(10, 78, 940, 74), 48, PAPER, true, true)
-	_label(cover_copy, "选定后四拍开战。", Rect2(10, 160, 940, 34), 16, DIM, true)
+	var caption := "选定后继续行动。" if endless != null else "选定后四拍开战。"
+	_label(cover_copy, caption, Rect2(10, 160, 940, 34), 16, DIM, true)
+	var options: Array[Button] = []
 	for index in range(3):
 		var data := model.instrument(index)
 		var rank := model.levels[index]
@@ -1171,14 +1244,30 @@ func _upgrade_cover() -> void:
 		var featured: String = data.upgrade_titles[rank] if rank < 2 else "护灯"
 		var explain: String = data.upgrade_descriptions[rank] if rank < 2 else "补一盏灯。满灯时抵挡下一次熄灯。"
 		var header: String = "%s · %d阶" % [data.title, rank + 1] if rank < 2 else "%s已满阶" % data.title
+		if endless != null:
+			header = endless.upgrade_header(index)
+			featured = endless.upgrade_title(index)
+			explain = endless.upgrade_detail(index)
+			card.focus_mode = Control.FOCUS_ALL
+			var rim := StyleBoxFlat.new()
+			rim.draw_center = false
+			rim.set_border_width_all(2)
+			rim.border_color = COPPER
+			card.add_theme_stylebox_override("focus", rim)
+			options.append(card)
 		_fold_corner(card, Vector2(252, 4), 20.0, FOLD)
 		_label(card, preferences.key_label(index + 5), Rect2(10, 16, 66, 27), 17, VERMILION, true, true)
 		_glyph(card, index, Vector2(105, 24), tint)
 		_label(card, header, Rect2(8, 76, 240, 26), 15, INK, true)
 		_label(card, featured, Rect2(8, 101, 240, 52), 32, tint, true, true)
 		var detail := _label(card, "", Rect2(21, 153, 214, 62), 16, INK, true)
-		detail.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
+		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if endless != null else TextServer.AUTOWRAP_ARBITRARY
 		detail.text = explain
+	if not options.is_empty():
+		for index in range(options.size()):
+			options[index].focus_neighbor_left = options[posmod(index - 1, options.size())].get_path()
+			options[index].focus_neighbor_right = options[(index + 1) % options.size()].get_path()
+		_focus_menu_button.call_deferred(options[1])
 
 func _settings_cover() -> void:
 	var body := Control.new()
@@ -1375,12 +1464,16 @@ func _update_hud() -> void:
 	var fourth := boss != null
 	pause_button.visible = not _awaiting_boss_challenge()
 	wave_heading.visible = not story_intro and (not fourth or boss.phase != CurtainBoss.Phase.REVEAL)
-	wave_heading.text = BOSS_TITLE if fourth else CHAPTER_THREE_TITLE if third else CHAPTER_TWO_TITLE if second else STORY_TITLE if mode == Mode.STORY else "守台试炼"
+	wave_heading.text = BOSS_TITLE if fourth else CHAPTER_THREE_TITLE if third else CHAPTER_TWO_TITLE if second else STORY_TITLE if mode == Mode.STORY else "无尽模式"
 	var bow_hud_opacity := 1.0 - rehearsal.curtain_handoff() if third else 1.0
 	wave_heading.modulate.a = bow_hud_opacity
 	lamp_label.modulate.a = bow_hud_opacity
 	wave_counter.visible = not story_intro and not learning and not second and not third and not fourth
 	wave_counter.text = "%d/%d" % [model.wave + 1, model.wave_count()]
+	wave_counter.position.x = 250.0 if endless != null else 350.0
+	wave_counter.size.x = 141.0 if endless != null else 40.0
+	endless_experience.visible = endless != null
+	endless_area.visible = endless != null
 	lamp_label.text = "灯火  %d/3%s" % [model.lamps, "  ·  护灯" if model.shield else ""]
 	score_label.text = "分数  %04d" % model.score
 	if second:
@@ -1396,7 +1489,13 @@ func _update_hud() -> void:
 		lamp_label.visible = boss.can_move()
 		score_label.visible = boss.fighting()
 		score_label.text = "掀白面  %d / 3" % boss.folds if boss.folds < 3 else "折双袖  %d / 2" % (2 - int(boss.sleeve_left(0)) - int(boss.sleeve_left(1)))
-	hints.text = wave_info.hint
+	if endless != null:
+		wave_counter.text = "存活  " + _elapsed(floori(endless.survival * 10.0))
+		lamp_label.text = "气力  %d / %d" % [endless.stamina, EndlessRun.MAX_STAMINA]
+		score_label.text = "击退  %d" % endless.clears
+		endless_experience.text = "%d 级    经验 %d / %d" % [endless.level, endless.experience, endless.needed()]
+		endless_area.text = endless.current_area()
+	hints.text = "乐器自动出招，左键踩拍可打出强音。" if endless != null else wave_info.hint
 	var live := _live()
 	boss_hint.visible = live and fourth and boss.can_move() and boss.return_age < 0.0 and boss.folds == 0
 	hints.visible = live and not learning and not second and model.state == Model.State.PREPARE and not hints.text.is_empty()
@@ -1424,6 +1523,8 @@ func _update_hud() -> void:
 	for index in range(transfer.size()):
 		var card := transfer[index]
 		card.visible = (not third or choosing_instrument) if not fourth else (live and boss.can_move())
+		card.disabled = endless != null and endless.unlocked[index] == 0
+		card.modulate.a = 0.48 if card.disabled else 1.0
 		card.position.y = FINALE_INSTRUMENT_ROW_Y if finale else INSTRUMENT_ROW_Y
 		var selected := model.equipped == index
 		var face := transfer_faces[index]
@@ -1433,6 +1534,11 @@ func _update_hud() -> void:
 		transfer_titles[index].modulate = GOLD if selected else Color("#e1cfb7")
 		face.queue_redraw()
 		var value := clampf((model.ready_at[index] - model.time) / model.cooldown(index), 0.0, 1.0)
+		if endless != null:
+			if selected:
+				value = clampf((endless.manual_ready_at - model.time) / EndlessRun.MANUAL_COOLDOWN, 0.0, 1.0)
+			else:
+				value = clampf((endless.auto_ready_at[index] - model.time) / (model.cooldown(index) * endless.auto_interval_scale), 0.0, 1.0)
 		transfer_progress[index].size.x = 71.0 * value
 	feedback_label.text = feedback if model.time < feedback_end else ""
 	hud.queue_redraw()
@@ -1485,6 +1591,8 @@ func _update_escort_sign() -> void:
 
 func _arena_state_changed() -> void:
 	_record_story_clear()
+	if endless != null and model.state == Model.State.LOST:
+		_record_endless_clear()
 	starting_view = model.state
 	if model.state in [Model.State.CHOOSE, Model.State.WON, Model.State.LOST]:
 		_stop_audio()
@@ -1529,13 +1637,20 @@ func _process(delta: float) -> void:
 		if tutorial != null:
 			tutorial.observe(model)
 		for event in model.events:
+			if event.kind == "auto_note":
+				var shot: Model.Shot = event.shot
+				if arena.attack_pose == null or not arena.attack_pose.on_beat:
+					arena.attack_pose = shot
+				if not muted:
+					rehearsal_audio[shot.instrument].play()
+				continue
 			arena.push_event(event)
 			if event.kind in ["escort_cut", "escort_guard", "escort_block", "escort_hurt", "escort_brace", "escort_interrupt", "escort_checkpoint"]:
 				_escort_feedback(event.kind)
 			if not muted:
 				if event.kind == "echo":
 					echo_audio.play()
-				elif event.kind in ["lamp", "shield"] and model.time > last_lamp_audio + 0.10:
+				elif event.kind in ["lamp", "shield", "endless_hurt"] and model.time > last_lamp_audio + 0.10:
 					last_lamp_audio = model.time
 					lamp_audio.play()
 		model.events.clear()
@@ -1548,7 +1663,7 @@ func _process(delta: float) -> void:
 	if model.state != starting_view and (not ending_wave or not arena.has_falling()):
 		_arena_state_changed()
 	arena.acting = _live()
-	meter_time = model.phase + accumulator
+	meter_time = model.phase + (accumulator if endless == null or _live() else 0.0)
 	arena.beat_clock = meter_time
 	rail_phase = fposmod(meter_time / Model.BEAT + 0.5, 1.0)
 	_update_hud()
@@ -1794,7 +1909,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		var local := (arena.make_input_local(event) as InputEventMouseButton).position
 		var world := arena.aim_point(local)
-		var on_stage := arena.projection.field.has_point(world) if model.escort != null else Rect2(Vector2.ZERO, STAGE_SIZE).has_point(local)
+		var on_stage := arena.projection.field.has_point(world) if model.escort != null else Rect2(Vector2.ZERO, SIZE if endless != null else STAGE_SIZE).has_point(local)
 		if on_stage:
 			_attack(world - model.position)
 
@@ -1812,6 +1927,12 @@ func _draw_chest_hud() -> void:
 		return
 	var alpha := 1.0 - rehearsal.curtain_handoff() if rehearsal != null else 1.0
 	hud.draw_texture_rect_region(CHEST_UI, Rect2(73, 37, 1104, 54), BEAM_ART, Color(0.78, 0.72, 0.66, alpha))
+	if endless != null:
+		hud.draw_style_box(_endless_label_skin, Rect2(83, 91, 253, 45))
+		hud.draw_rect(Rect2(98, 122, 222, 4), Color("#1a2822"))
+		var fill := 222.0 * clampf(endless.experience / float(endless.needed()), 0.0, 1.0)
+		hud.draw_rect(Rect2(98, 122, fill, 4), GOLD)
+		hud.draw_style_box(_endless_label_skin, Rect2(969, 92, 168, 35))
 	if rehearsal != null or boss != null:
 		return
 	var start := Vector2(415, 64)

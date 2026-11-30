@@ -152,8 +152,8 @@ func _run() -> void:
 		"Returning clears the cutscene and restores the arena")
 	_check(stage.arena.position == Stage.STAGE_AT and stage.arena.scale == Vector2.ONE * Stage.STAGE_SCALE
 		and stage.arena.lamp_light == 1.0, "Returning restores the normal camera and lamp lighting")
-	_click(_button("守台试炼"))
-	_check(stage.mode == Stage.Mode.TRIAL and stage.model.wave_count() == 5, "Mouse still opens all five trial waves")
+	_click(_button("无尽模式"))
+	_check(stage.mode == Stage.Mode.ENDLESS and stage.endless != null, "Mouse opens the independent endless map")
 	await create_timer(0.12).timeout
 	stage._pause()
 	_click(_button("返回主菜单"))
@@ -166,7 +166,7 @@ func _run() -> void:
 	stage.queue_free()
 	await process_frame
 	if failures == 0:
-		print("PASS story entrances, five lessons, retries, two waves, chapter transition and return to trial. Audio driver: ", AudioServer.get_driver_name())
+		print("PASS story entrances, five lessons, retries, two waves, chapter transition and endless entry. Audio driver: ", AudioServer.get_driver_name())
 	quit(1 if failures else 0)
 
 func _check_chapter_menu() -> void:

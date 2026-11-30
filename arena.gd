@@ -12,6 +12,8 @@ const Rehearsal = preload("res://town_rehearsal.gd")
 const RehearsalArt = preload("res://rehearsal_art.gd")
 const CurtainBoss = preload("res://curtain_boss.gd")
 const CurtainBossArt = preload("res://curtain_boss_art.gd")
+const EndlessRun = preload("res://endless_run.gd")
+const EndlessMap = preload("res://endless_map.gd")
 const REHEARSAL_FOOT_Y := 638.0
 const REHEARSAL_STAGE_Y := 702.0
 const GOLD := Color("#f9cf89")
@@ -41,6 +43,8 @@ var _rehearsal_hits := PackedFloat64Array([-10.0, -10.0])
 var boss: CurtainBoss
 var boss_fraction := 0.0
 var _boss_art: CurtainBossArt
+var endless: EndlessRun
+var _endless_map: EndlessMap
 var attack_pose: Model.Shot
 var ui_font: Font
 var effects: Array[Dictionary] = []
@@ -63,6 +67,29 @@ func use_boss(run: CurtainBoss) -> void:
 		projection = StageProjection.new(Vector2(167, 247), Vector2(1079, 247),
 			Vector2(1190, 576), Vector2(61, 576))
 		_boss_art = CurtainBossArt.new(self, projection, ui_font)
+	_paper_waves = PaperWaves.new(self, projection)
+
+func use_endless(run: EndlessRun) -> void:
+	endless = run
+	if run == null:
+		_endless_map = null
+		if _town_street != null:
+			remove_child(_town_street)
+			_town_street.queue_free()
+			_town_street = null
+		projection = StageProjection.new()
+		texture_repeat = CanvasItem.TEXTURE_REPEAT_PARENT_NODE
+	else:
+		var view := ForestProjection.new()
+		view.field = EndlessRun.WORLD
+		projection = view
+		texture_repeat = CanvasItem.TEXTURE_REPEAT_MIRROR
+		_town_street = TownStreet.new()
+		_town_street.endless_layout = true
+		_town_street.street_anchor = EndlessRun.START
+		add_child(_town_street)
+		_endless_map = EndlessMap.new(self, view, ui_font, _town_street)
+		_endless_map.follow(run)
 	_paper_waves = PaperWaves.new(self, projection)
 
 func use_forest(enabled: bool) -> void:
@@ -88,6 +115,9 @@ func use_forest(enabled: bool) -> void:
 	_paper_waves = PaperWaves.new(self, projection)
 
 func follow_traveler(delta := 0.0) -> void:
+	if endless != null:
+		_endless_map.follow(endless)
+		return
 	if _forest_view == null:
 		return
 	if rehearsal == null:
@@ -178,7 +208,7 @@ func arc_ring(at: Vector2, r: float, color: Color, thickness := 1.5) -> void:
 		draw_arc(at, r, 0.0, TAU, 64, color, thickness, true)
 
 func _floor_line(a: Vector2, b: Vector2, tint: Color, thickness: float) -> void:
-	var pair := StageProjection.clip_floor_segment(a, b)
+	var pair := StageProjection.clip_floor_segment(a, b, projection.field if endless != null else Model.FIELD)
 	if pair.size() == 2:
 		draw_line(projection.to_screen(pair[0]), projection.to_screen(pair[1]), tint, thickness, true)
 
@@ -238,6 +268,9 @@ func _draw_scenery(incoming: PackedVector2Array) -> void:
 	draw_set_transform(Vector2.ZERO)
 
 func _draw() -> void:
+	if endless != null:
+		_draw_endless()
+		return
 	if boss != null:
 		_boss_art.paint(boss, boss_fraction)
 		_draw_player()
@@ -306,10 +339,60 @@ func _draw_escort() -> void:
 	_forest.warnings(escort, model.time)
 	_draw_play_prompt(projection.to_screen(escort.traveler) - Vector2(0, 145))
 
+func _draw_endless() -> void:
+	_endless_map.paint(endless)
+	var view := _endless_map.visible
+	for drop in endless.drops:
+		if not view.grow(30.0).has_point(drop.position):
+			continue
+		var at := projection.to_screen(drop.position) - Vector2(0, 5.0 + sin(endless.time * 5.0 + drop.position.x) * 2.0)
+		var reach := 6.0 + minf(float(drop.value), 9.0) * 0.35
+		draw_circle(at, reach + 3.0, Color("#17291dc7"), true, -1.0, true)
+		paper(Color("#79d4b4") if drop.value > 1 else Color("#eac67e"),
+			[at + Vector2(0, -reach), at + Vector2(reach * 0.76, 0),
+			at + Vector2(0, reach), at - Vector2(reach * 0.76, 0)])
+		draw_line(at - Vector2(0, 3), at, Color("#f9ecb8"), 1.1, true)
+	for shot in model.shots:
+		_paper_waves.draw(shot)
+	var actors := _endless_map.props_in_view()
+	actors.append({"foot": model.position, "kind": "player"})
+	for monster in model.monsters:
+		if view.grow(65.0).has_point(monster.position):
+			actors.append({"foot": monster.position, "kind": "monster", "unit": monster})
+	_draw_depth_group(actors, _draw_endless_actor)
+	for effect in effects:
+		if view.grow(110.0).has_point(effect.position):
+			_draw_effect(effect)
+	_draw_endless_edges(view)
+	_draw_play_prompt(projection.to_screen(model.position) - Vector2(0, 86))
+
+func _draw_endless_actor(actor: Dictionary) -> void:
+	match actor.kind:
+		"player": _draw_player()
+		"monster": _draw_monster(actor.unit)
+		"prop": _endless_map.paint_prop(actor, model.position)
+
+func _draw_endless_edges(view: Rect2) -> void:
+	var rim := Rect2(58, 117, 1134, 575)
+	var arrows := PackedByteArray([0, 0, 0, 0, 0, 0, 0, 0])
+	for monster in model.monsters:
+		if monster.health <= 0.0 or view.has_point(monster.position) or not view.grow(155.0).has_point(monster.position):
+			continue
+		var projected := projection.to_screen(monster.position)
+		var direction := (projected - EndlessRun.VIEW_SIZE * 0.5).normalized()
+		var sector := posmod(roundi(direction.angle() * 8.0 / TAU), 8)
+		if arrows[sector] == 1:
+			continue
+		arrows[sector] = 1
+		var at := projected.clamp(rim.position, rim.end)
+		var wing := direction.orthogonal() * 7.0
+		paper(Color("#311c16df"), [at + direction * 13, at - direction * 9 + wing, at - direction * 9 - wing])
+		paper(Color("#f4a16a"), [at + direction * 8, at - direction * 6 + wing * 0.65, at - direction * 6 - wing * 0.65])
+
 func _draw_depth_group(actors: Array[Dictionary], paint: Callable) -> void:
 	actors.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.foot.y < b.foot.y)
 	var foreground: Array[Dictionary] = []
-	var draw_gate := _town_street != null and _town_street.gate_in_view()
+	var draw_gate := endless == null and _town_street != null and _town_street.gate_in_view()
 	for actor in actors:
 		if draw_gate and not TownStreet.behind_gate(actor.foot):
 			foreground.append(actor)
@@ -410,7 +493,7 @@ func _draw_monster(monster: Model.Monster) -> void:
 		for index in range(1, 4):
 			var length := minf(monster.velocity.length() * 0.035, 29.0)
 			var after_image := monster.position - monster.velocity.normalized() * length * index * 0.55
-			if Model.FIELD.has_point(after_image):
+			if (projection.field if endless != null else Model.FIELD).has_point(after_image):
 				draw_circle(projection.to_screen(after_image), monster.radius * scale_factor * (1.0 - index * 0.13), Color(0.97, 0.55, 0.36, 0.17 / index))
 	var tilt := clampf(monster.velocity.x / 685.0, -0.55, 0.55) if pushed else sin(model.time * 12.0 + monster.id) * 0.09
 	var at := projection.to_screen(monster.position)
@@ -479,7 +562,7 @@ func _draw_player() -> void:
 		scale_factor *= 1.27
 	var at := feet - Vector2(0, 12) * scale_factor
 	var pose := attack_pose
-	var equipped := pose.instrument if (rehearsal != null or boss != null) and pose != null else model.equipped
+	var equipped := pose.instrument if (rehearsal != null or boss != null or endless != null) and pose != null else model.equipped
 	if rehearsal != null:
 		at.y += rehearsal.bow * 6.0
 		if rehearsal.moving:
@@ -585,6 +668,11 @@ func _draw_effect(effect: Dictionary) -> void:
 	var at := projection.to_screen(world)
 	var tint := Color(GOLD, 0.9 * (1.0 - fraction))
 	match effect.kind:
+		"endless_clear":
+			var vector: Vector2 = effect.direction
+			_draw_torn_paper(at, Vector2(vector.x, vector.y * 0.78).normalized(), fraction, Color("#f1d59a"), false, true, 9)
+		"endless_hurt":
+			arc_ring(at, 15.0 + 42.0 * fraction, Color(1.0, 0.38, 0.24, 1.0 - fraction), 3.0)
 		"escort_knot", "escort_brace", "escort_interrupt", "escort_guard", "escort_block", "escort_checkpoint", "escort_hurt":
 			var color := GOLD
 			if effect.kind in ["escort_guard", "escort_block"]:

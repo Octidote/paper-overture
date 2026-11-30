@@ -19,7 +19,11 @@ func _init(target: Node2D, projection: View, sign_font: Font) -> void:
 
 func paint(run: Run) -> void:
 	_street_landmarks(run.time)
-	var feet := view.to_screen(Run.VENUES[Run.Venue.STAGE])
+	paint_stage(view.to_screen(Run.VENUES[Run.Venue.STAGE]), run.lanterns, run.time, _stage_light(run), "街口灯棚")
+	if run.state == Run.State.STREET:
+		_waypoint(run)
+
+func paint_stage(feet: Vector2, lit: int, time: float, light: float, caption: String) -> void:
 	var riser := PackedVector2Array([feet + Vector2(-132, -41), feet + Vector2(121, -41),
 		feet + Vector2(151, 56), feet + Vector2(-154, 56)])
 	var under := PackedVector2Array([riser[3], riser[2], riser[2] + Vector2(0, 12), riser[3] + Vector2(0, 12)])
@@ -45,15 +49,12 @@ func paint(run: Run) -> void:
 	_shape(bar, Color("#773731"), [Vector2(-157, -6), Vector2(157, -6), Vector2(152, 16),
 		Vector2(103, 27), Vector2(51, 21), Vector2(0, 28), Vector2(-51, 21), Vector2(-102, 27), Vector2(-152, 16)])
 	canvas.draw_line(bar + Vector2(-157, -6), bar + Vector2(157, -6), Color("#c29a60"), 2.0, true)
-	var light := _stage_light(run)
 	if light > 0.0:
 		_spotlights(feet, light)
 	for index in range(8):
 		var x := 35.5 * (index - 3.5)
-		_lantern(bar + Vector2(x, 26 + 2 * sin(index * 1.9)), index < run.lanterns, run.time)
-	_label(bar + Vector2(0, -12), "街口灯棚", Color("#f1d8a6"), 15)
-	if run.state == Run.State.STREET:
-		_waypoint(run)
+		_lantern(bar + Vector2(x, 26 + 2 * sin(index * 1.9)), index < lit, time)
+	_label(bar + Vector2(0, -12), caption, Color("#f1d8a6"), 15)
 
 func draw_curtains(run: Run, frame: Vector2) -> void:
 	if not run.is_finale():
