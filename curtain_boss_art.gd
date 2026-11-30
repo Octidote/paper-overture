@@ -52,16 +52,15 @@ func _init(target: Node2D, projection: StageProjection, font: Font) -> void:
 
 func paint(run: Run, fraction: float) -> void:
 	canvas.draw_texture_rect(STAGE, Rect2(Vector2.ZERO, SIZE), false)
-	var lights := run.lanterns
 	for index in range(8):
 		var at := Vector2(284 + 97.0 * index, 123)
-		var lit := index < lights or (run.phase in [
+		var lit := run.phase in [
 			Run.Phase.REVEAL, Run.Phase.AWAIT_CHALLENGE, Run.Phase.READY, Run.Phase.MASK,
-		] and index % 3 == 0)
+		] and index % 3 == 0
 		_lantern(at, 1.0, lit, run.time)
 	var fade := 1.0
 	if run.phase == Run.Phase.CODA:
-		fade = 1.0 - smoothstep(0.0, 0.85, run.age)
+		fade = 1.0 - smoothstep(0.0, Run.DEFEAT_TIME, run.age)
 	elif run.phase == Run.Phase.WON:
 		fade = 0.0
 	var sample := run.age + fraction
@@ -326,14 +325,11 @@ func _fold(at: Vector2, forward: Vector2, amount: float, returning: bool) -> voi
 	canvas.draw_line(shape[0], shape[3], Color("#cbab7a"), 1.25, true)
 
 func _companions(run: Run) -> void:
-	var bow := run.bow_weight()
 	var strike := 0.0
 	if run.fighting():
 		strike = 1.0 - smoothstep(0.0, 0.17, absf(run.age - Run.CONTACT))
-	elif run.phase == Run.Phase.CODA:
-		strike = 1.0 - smoothstep(0.0, 0.15, fposmod(run.age, Model.BEAT))
-	traveler.rehearsal_wayfarer(paper_people.to_world(Vector2(328, 718)), 0.0, true, strike, bow, 1.0, false)
-	drummer.drummer(paper_people.to_world(Vector2(944, 717)), 0.0, strike, bow, -1.0, true)
+	traveler.rehearsal_wayfarer(paper_people.to_world(Vector2(328, 718)), 0.0, true, strike, 0.0, 1.0, false)
+	drummer.drummer(paper_people.to_world(Vector2(944, 717)), 0.0, strike, 0.0, -1.0, true)
 
 func _lantern(at: Vector2, scale: float, lit: bool, time: float, cord := 42.0) -> void:
 	var light := 0.96 + sin(time * 2.8 + at.x) * 0.04

@@ -9,11 +9,13 @@ const Tutorial = preload("res://tutorial.gd")
 const ChapterTransition = preload("res://chapter_transition.gd")
 const ChapterDialogue = preload("res://chapter_dialogue.gd")
 const TownCutscene = preload("res://town_cutscene.gd")
+const BossFinale = preload("res://boss_finale.gd")
 const CHAPTER_OPEN_AUDIO = preload("res://assets/chapter-transition.wav")
 const CHAPTER_WING_AUDIO = preload("res://assets/chapter-wing.wav")
 const CHAPTER_TOWN_AUDIO = preload("res://assets/chapter-town.wav")
 const TOWN_CLAPPER_AUDIO = preload("res://assets/rehearsal-clapper.wav")
 const TOWN_CHEST_AUDIO = preload("res://assets/chest-drop.wav")
+const FINALE_AUDIO = preload("res://assets/boss-finale.wav")
 const Escort = preload("res://escort_run.gd")
 const Rehearsal = preload("res://town_rehearsal.gd")
 const RehearsalScore = preload("res://rehearsal_score.gd")
@@ -56,7 +58,7 @@ const INSTRUMENT_ROW_Y := 728.0
 const FINALE_INSTRUMENT_ROW_Y := 166.0
 
 enum Mode { TRIAL, STORY }
-enum ChapterView { NONE, TRANSITION, TOWN }
+enum ChapterView { NONE, TRANSITION, TOWN, FINALE }
 
 var model := Model.new()
 var arena := Arena.new()
@@ -70,6 +72,7 @@ var title_backdrop := TitleBackdrop.new()
 var chapter_transition := ChapterTransition.new()
 var chapter_dialogue := ChapterDialogue.new()
 var town_cutscene := TownCutscene.new()
+var boss_finale := BossFinale.new()
 var chapter_skip: Label
 var chapter_view := ChapterView.NONE
 var chapter_suspended := false
@@ -167,6 +170,10 @@ func _ready() -> void:
 	town_cutscene.hide()
 	hud.add_child(town_cutscene)
 	hud.move_child(town_cutscene, cover.get_index())
+	boss_finale.body_font = font_main
+	boss_finale.hide()
+	hud.add_child(boss_finale)
+	hud.move_child(boss_finale, cover.get_index())
 	_build_audio()
 	get_window().focus_exited.connect(_lose_focus)
 	get_window().focus_entered.connect(_gain_focus)
@@ -480,6 +487,9 @@ func _new_round() -> void:
 func _reset_run(keep_transition := false) -> void:
 	if not keep_transition:
 		_stop_audio()
+		if boss_finale.visible:
+			boss_finale.hide()
+			_set_chapter_hud_visibility(1.0)
 	if model.escort != null or rehearsal != null:
 		rehearsal = null
 		arena.rehearsal = null
@@ -699,6 +709,9 @@ func _clear_chapter() -> void:
 	queue_redraw()
 
 func _finish_chapter() -> void:
+	if chapter_view == ChapterView.FINALE:
+		_finish_boss_finale()
+		return
 	if chapter_view == ChapterView.TOWN:
 		if rehearsal == null:
 			_prepare_rehearsal(true)
@@ -711,6 +724,12 @@ func _finish_chapter() -> void:
 
 func _advance_chapter(delta: float) -> void:
 	if chapter_suspended:
+		return
+	if chapter_view == ChapterView.FINALE:
+		if boss_finale.tick(delta):
+			_play_chapter_cue(FINALE_AUDIO, -2.0)
+		if boss_finale.age >= BossFinale.END:
+			_finish_boss_finale()
 		return
 	if chapter_view == ChapterView.TOWN:
 		_advance_town_cutscene(delta)
@@ -866,6 +885,8 @@ func _redraw_cover(focus_settings := false) -> void:
 	cover_copy.position = Vector2.ZERO if main_menu else (SIZE - STAGE_SIZE) * 0.5
 	cover_copy.size = SIZE if main_menu else STAGE_SIZE
 	cover_shade.color = Color("#101a16") if main_menu else Color("#09110e46") if _awaiting_boss_challenge() else Color("#09110ed2")
+	if boss_finale.visible:
+		cover_shade.color = Color("#17070870")
 	if showing_settings:
 		cover.show()
 		_settings_cover()
@@ -1558,11 +1579,29 @@ func _process_boss(delta: float) -> void:
 		_reset_clock()
 		arena.boss_fraction = 0.0
 		_redraw_cover()
-	elif boss.phase in [CurtainBoss.Phase.WON, CurtainBoss.Phase.LOST]:
-		model.state = Model.State.WON if boss.phase == CurtainBoss.Phase.WON else Model.State.LOST
+	elif boss.phase == CurtainBoss.Phase.WON:
+		_begin_boss_finale()
+		return
+	elif boss.phase == CurtainBoss.Phase.LOST:
+		model.state = Model.State.LOST
 		_arena_state_changed()
 	_update_hud()
 	arena.queue_redraw()
+
+func _begin_boss_finale() -> void:
+	model.state = Model.State.WON
+	_record_story_clear()
+	chapter_view = ChapterView.FINALE
+	cover.hide()
+	_set_chapter_hud_visibility(0.0)
+	boss_finale.begin()
+	arena.queue_redraw()
+
+func _finish_boss_finale() -> void:
+	boss_finale.finish()
+	_clear_chapter()
+	_set_chapter_hud_visibility(0.0)
+	_arena_state_changed()
 
 func _play_boss_events() -> void:
 	for event in boss.events:
@@ -1682,9 +1721,9 @@ func _input(event: InputEvent) -> void:
 			if event is InputEventKey and event.pressed and not event.echo:
 				if event.physical_keycode == KEY_ESCAPE:
 					_finish_chapter()
-				elif event.physical_keycode in [KEY_ENTER, KEY_KP_ENTER]:
+				elif chapter_view != ChapterView.FINALE and event.physical_keycode in [KEY_ENTER, KEY_KP_ENTER]:
 					_advance_chapter_line()
-			elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			elif chapter_view != ChapterView.FINALE and event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 				_advance_chapter_line()
 		get_viewport().set_input_as_handled()
 		return

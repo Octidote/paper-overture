@@ -3,6 +3,7 @@ extends SceneTree
 const Scene = preload("res://stage.tscn")
 const Stage = preload("res://stage.gd")
 const Boss = preload("res://curtain_boss.gd")
+const Finale = preload("res://boss_finale.gd")
 const Model = preload("res://stage_model.gd")
 
 var stage: Stage
@@ -141,23 +142,52 @@ func _run() -> void:
 	_at_age(Boss.CONTACT)
 	_parry(false)
 	_wait_phase(Boss.Phase.CODA)
-	_check(run.stamina == 3 and run.remaining_sleeves == 0 and run.lanterns == 1, "The fifth counter begins the eight lights")
+	_check(run.stamina == 3 and run.remaining_sleeves == 0 and not stage.boss_finale.visible,
+		"The fifth counter settles before the finale begins")
 	_wait_phase(Boss.Phase.WON)
-	_check(run.lanterns == 8 and stage.model.state == Model.State.WON and stage._chapter_cleared == [1, 2, 3, 4],
-		"The finished ensemble lights all eight lanterns and clears chapter four")
+	_check(stage.model.state == Model.State.WON and stage._chapter_cleared == [1, 2, 3, 4],
+		"Defeating the boss records chapter four")
 	var restored := ConfigFile.new()
 	_check(restored.load(stage.progress_path) == OK and restored.get_value("story", "cleared_chapters") == [1, 2, 3, 4]
 		and restored.get_value("story", "tea_demo_seen") == true, "The fourth clear preserves the existing save fields")
+	await _check_finale()
 	await _frame("victory")
 	_click(_button("返回选关"))
-	_check(stage.showing_chapters and stage._chapter_pick == 3 and stage.boss == null and stage.arena.boss == null,
+	_check(stage.showing_chapters and stage._chapter_pick == 3 and stage.boss == null and stage.arena.boss == null
+		and not stage.boss_finale.visible and is_equal_approx(stage.hud.self_modulate.a, 1.0),
 		"Returning to chapter select resets the arena")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(stage.progress_path))
 	stage.free()
 	run = null
 	if failures == 0:
-		print("PASS final boss: reveal, moving and locked strip, window, three instruments, pause, loss, mask and two sleeves, coda, save.")
+		print("PASS final boss: reveal, strip, instruments, two sleeves, full troupe finale, bow, pause and save.")
 	quit(1 if failures else 0)
+
+func _check_finale() -> void:
+	var ending := stage.boss_finale
+	_check(stage.chapter_view == Stage.ChapterView.FINALE and ending.visible and not stage.cover.visible,
+		"The ending starts automatically and hides the result menu")
+	stage._process(Finale.MUSIC_AT + 0.12)
+	var audible := "--sound" in OS.get_cmdline_user_args()
+	_check(stage.chapter_audio.stream == Stage.FINALE_AUDIO and stage.chapter_audio.playing == audible,
+		"The final arrangement begins once and respects mute")
+	_key(KEY_ENTER)
+	_click_at(Vector2(500, 496))
+	var held := ending.age
+	stage._lose_focus()
+	stage._process(2.0)
+	_check(stage.chapter_suspended and ending.age == held and (not audible or stage.chapter_audio.stream_paused),
+		"The ending and its soundtrack freeze together on focus loss")
+	stage._gain_focus()
+	_check(not stage.chapter_suspended and not stage.chapter_audio.stream_paused, "Focus resumes the same ending")
+	stage._process(2.0)
+	await _frame("finale-performance")
+	stage._process(Finale.BOW_AT + 0.45 - ending.age)
+	_check(ending.age >= Finale.BOW_AT and not stage.cover.visible, "The troupe bows before results")
+	await _frame("finale-bow")
+	stage._process(Finale.END + 0.01 - ending.age)
+	_check(stage.chapter_view == Stage.ChapterView.NONE and stage.cover.visible and ending.age == Finale.END,
+		"The result menu opens on the closed curtain")
 
 func _tick(duration: float, direction := Vector2.ZERO) -> void:
 	for index in range(maxi(0, ceili(duration / Model.STEP))):

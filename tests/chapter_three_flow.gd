@@ -115,6 +115,10 @@ func _check_chapter() -> void:
 				break
 		_check(stage._chapter_cleared == [1, 2, 3, 4] and stage.model.state == Model.State.WON,
 			"The chapter-three challenge leads through the complete boss fight")
+		_check(stage.chapter_view == Stage.ChapterView.FINALE and not stage.cover.visible, "Victory leads to the ending automatically")
+		_key(KEY_ESCAPE)
+		_check(stage.chapter_view == Stage.ChapterView.NONE and stage.cover.visible and stage._chapter_cleared == [1, 2, 3, 4],
+			"Skipping the ending keeps the final clear and opens the result")
 		_click(_find_button(stage.cover_copy, "返回选关"))
 		_click(_find_button(stage.cover_copy, "返回"))
 	else:

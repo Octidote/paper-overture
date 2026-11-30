@@ -14,7 +14,7 @@ const WHITE_EDGE := CONTACT - Model.WINDOW - 0.20
 const FREEZE := 0.064
 const RETURN_IMPACT := 0.45
 const UNMASK_TIME := 0.79
-const CODA_TIME := 8.0 * Model.BEAT
+const DEFEAT_TIME := 0.88
 const START := Vector2(650, 415)
 const PLAY_AREA := Rect2(67, 152, 826, 349)
 const HALF_WIDTH := 62.0
@@ -30,7 +30,6 @@ var moving := false
 var stamina := 3
 var folds := 0
 var remaining_sleeves := 3
-var lanterns := 0
 var active_side := 0
 var target := START
 var return_from := START
@@ -56,9 +55,6 @@ func fighting() -> bool:
 
 func can_move() -> bool:
 	return phase == Phase.READY or fighting()
-
-func bow_weight() -> float:
-	return sin(smoothstep(CODA_TIME - 0.47, CODA_TIME, age) * PI) if phase == Phase.CODA else 0.0
 
 func sleeve_left(side: int) -> bool:
 	return (remaining_sleeves & (1 << side)) != 0
@@ -122,7 +118,8 @@ func tick(dt: float, movement := Vector2.ZERO) -> void:
 				_enter(Phase.SLEEVES)
 				_begin_sweep()
 		Phase.CODA:
-			_coda(previous)
+			if age >= DEFEAT_TIME:
+				_enter(Phase.WON)
 
 func _move(dt: float, movement: Vector2) -> void:
 	var next := (position + movement.limit_length() * Model.PLAYER_SPEED * dt).clamp(PLAY_AREA.position, PLAY_AREA.end)
@@ -163,19 +160,6 @@ func _resolve_parry() -> void:
 		remaining_sleeves &= ~(1 << active_side)
 		if remaining_sleeves == 0:
 			_enter(Phase.CODA)
-			_coda(-Model.STEP)
-
-func _coda(previous: float) -> void:
-	while lanterns < 8 and age >= lanterns * Model.BEAT:
-		var notes := [Vector2i(Cue.DRUM, 0), Vector2i(Cue.CLAPPER, 0),
-			Vector2i(Cue.INSTRUMENT, return_instrument), Vector2i(Cue.CLAPPER, 0)]
-		events.append(notes[lanterns % notes.size()])
-		lanterns += 1
-		if lanterns == 8:
-			events.append(Vector2i(Cue.DRUM, 0))
-			events.append(Vector2i(Cue.INSTRUMENT, return_instrument))
-	if previous < CODA_TIME and age >= CODA_TIME:
-		_enter(Phase.WON)
 
 func _begin_sweep() -> void:
 	age = 0.0

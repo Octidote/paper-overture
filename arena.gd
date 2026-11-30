@@ -508,7 +508,7 @@ func _draw_player() -> void:
 	var torso := at + heading * lean * scale_factor
 	if equipped == 2:
 		torso.y += 3.0 * release * smoothstep(0.08, 0.24, progress) * scale_factor
-	var bow_angle := rehearsal.bow * 0.19 if rehearsal != null else boss.bow_weight() * 0.19 if boss != null else 0.0
+	var bow_angle := rehearsal.bow * 0.19 if rehearsal != null else 0.0
 	draw_set_transform(torso, side * (release * 0.12 + bow_angle), Vector2(side, 1.0) * scale_factor)
 	paper(Color("#112b23"), [Vector2(-11, -4), Vector2(7, -4), Vector2(15, 13), Vector2(5, 17), Vector2(-16, 13)])
 	paper(Color("#3e876d"), [Vector2(-9, -7), Vector2(5, -8), Vector2(10, 7), Vector2(13, 11), Vector2(4, 14), Vector2(-15, 10)])

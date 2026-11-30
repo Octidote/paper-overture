@@ -190,6 +190,44 @@ def write_rehearsal():
     write_clip("rehearsal-bells", 0.73, rehearsal_bell)
 
 
+def finale_reed(time, frequency, sustain):
+    breath = min(1.0, time / 0.045, (sustain - time) / 0.14)
+    phase = TAU * frequency * time + 0.19 * sine(5.1, time)
+    buzz = sum(gain * math.sin(phase * harmonic) for harmonic, gain in
+               ((1, 0.42), (2, 0.20), (3, 0.17), (5, 0.08), (7, 0.03)))
+    return buzz * breath
+
+
+def write_finale():
+    beat = 60 / BPM
+    length = 16 * beat
+    mix = [0.0] * round(length * RATE)
+
+    def land(at, length_seconds, voice, gain):
+        start = round(at * beat * RATE)
+        for offset in range(min(len(mix) - start, round(length_seconds * RATE))):
+            mix[start + offset] += voice(offset / RATE) * gain
+
+    # Two answering lines, then a held tonic. The wood and drum share the cadence.
+    melody = (
+        (0, 293.665, 0.87), (1, 329.628, 0.84), (2, 391.995, 0.68),
+        (2.75, 440.0, 0.58), (3.5, 391.995, 0.43), (4, 293.665, 1.58),
+        (6, 440.0, 0.89), (7, 493.883, 0.82), (8, 587.330, 1.14),
+        (9.25, 493.883, 0.67), (10, 440.0, 1.04), (11.25, 391.995, 0.67),
+        (12, 329.628, 0.90), (13, 391.995, 0.91), (14, 293.665, 1.92),
+    )
+    for at, frequency, sustain in melody:
+        duration = sustain * beat
+        land(at, duration, lambda t: finale_reed(t, frequency, duration), 0.60)
+        land(at + 0.09, duration, lambda t: finale_reed(t, frequency, duration), 0.07)
+    for at in (1, 3, 5, 5.5, 7, 9, 11, 12.5, 13, 13.5, 14):
+        land(at, 0.14, rehearsal_clapper, 0.47)
+    for at in (0, 2, 4, 6, 7.5, 8, 10, 12, 13.75, 14):
+        land(at, 0.52, rehearsal_drum, 0.68 if at in (0, 8, 14) else 0.42)
+    gain = 0.78 / max(0.78, max(abs(sample) for sample in mix))
+    write_clip("boss-finale", length, lambda t: mix[round(t * RATE)] * gain)
+
+
 def write_clip(name, seconds, source):
     total = round(RATE * seconds)
     samples = array("h")
@@ -209,7 +247,11 @@ if __name__ == "__main__":
     parser.add_argument("--impact-only", action="store_true")
     parser.add_argument("--transition-only", action="store_true")
     parser.add_argument("--rehearsal-only", action="store_true")
+    parser.add_argument("--finale-only", action="store_true")
     args = parser.parse_args()
+    if args.finale_only:
+        write_finale()
+        raise SystemExit(0)
     if args.rehearsal_only:
         write_rehearsal()
         raise SystemExit(0)
@@ -221,6 +263,7 @@ if __name__ == "__main__":
         write_clip("ensemble", 0.45, lambda t: 0.70 * bells(t) + 0.44 * drum(t, True))
         write_clip("impact", 0.16, lambda t: 0.34 * drum(t, False))
         write_rehearsal()
+        write_finale()
     if not args.transition_only:
         write_clip("paper-hit", 0.092, paper_hit)
         write_clip("paper-beat", 0.148, paper_beat)
