@@ -15,6 +15,7 @@ const TRACK := [Vector2(0, 42), Vector2(670, -65), Vector2(1300, 35),
 const Kind = PaperEnemies.Kind
 const Rush = PaperEnemies.Rush
 const RUSH_CLEARANCE := 34.0
+const WARD_BEATS := 1.5
 
 const ENCOUNTERS := [
 	[310.0, Kind.LANTERN, -1.0], [650.0, Kind.BADGER, -1.0], [990.0, Kind.SHIELD, 1.0],
@@ -220,7 +221,7 @@ func _stop_rush(time: float, threat: Threat) -> void:
 	active_badger = null
 
 func shield(game) -> void:
-	shield_until = game.time + game.BEAT
+	shield_until = game.time + game.BEAT * WARD_BEATS
 	game.events.append({"kind": "escort_guard", "position": traveler})
 
 func _hurt(game) -> void:

@@ -132,6 +132,11 @@ func follow_traveler(delta := 0.0) -> void:
 		_town_street.follow(_forest_view)
 
 func aim_point(at: Vector2) -> Vector2:
+	if boss != null and _boss_art != null and boss.fighting():
+		var anchor := _boss_art.aim_anchor(boss, boss.time + boss_fraction)
+		var radius := 22.0 if boss.phase == CurtainBoss.Phase.MASK else 16.0
+		if anchor.distance_squared_to(at) <= radius * radius:
+			return boss.weak_point()
 	return projection.to_world(at)
 
 func animate_rehearsal_notes(delta: float) -> void:
@@ -263,10 +268,15 @@ func _draw() -> void:
 		_boss_art.paint(boss, boss_fraction)
 		for shot in model.shots:
 			_paper_waves.draw(shot)
-		_draw_player()
+		if _boss_art.in_front_of(model.position):
+			_draw_player()
+			_boss_art.draw_boss(boss)
+		else:
+			_boss_art.draw_boss(boss)
+			_draw_player()
 		_boss_art.foreground(boss)
 		if show_cursor:
-			draw_cross(projection.to_screen(cursor), Color("#ffdfa1bc"))
+			draw_cross(get_local_mouse_position(), Color("#ffdfa1bc"))
 		return
 	if rehearsal != null:
 		_draw_rehearsal()

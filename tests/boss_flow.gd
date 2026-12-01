@@ -6,6 +6,7 @@ const Boss = preload("res://curtain_boss.gd")
 const HealthBar = preload("res://boss_health_bar.gd")
 const Finale = preload("res://boss_finale.gd")
 const Model = preload("res://stage_model.gd")
+const Sleeve = preload("res://boss_sleeve_art.gd")
 
 var stage: Stage
 var run: Boss
@@ -33,19 +34,51 @@ func _run() -> void:
 	await process_frame
 	_key(KEY_ENTER)
 	await process_frame
-	_key(KEY_RIGHT)
-	_key(KEY_DOWN)
-	_key(KEY_ENTER)
+	_key(KEY_LEFT)
+	_check(stage._chapter_pick == 3, "The arrow keys reach the final chapter")
+	var start := _button("开始关卡")
+	var back := _button("返回")
+	var action_count := 0
+	for child in stage.cover_copy.get_children():
+		if child is Button and child not in stage._chapter_cards:
+			action_count += 1
+	_check(action_count == 2, "The chapter picker only offers start and back")
+	_click_at(stage.cover_copy.get_global_transform_with_canvas() * Vector2(715, 623))
+	_check(stage.showing_chapters and stage.boss == null, "The former trial button area is inert")
+	await _frame("chapter-select")
+	_key(KEY_TAB)
+	_check(root.gui_get_focus_owner() == start, "Tab from the final card reaches Start")
+	_key(KEY_TAB)
+	_check(root.gui_get_focus_owner() == back, "Tab from Start goes directly to Back")
+	_key(KEY_TAB)
+	_check(root.gui_get_focus_owner() == stage._chapter_cards[0], "Tab then wraps to the first card")
+	if "--mouse-entry" in OS.get_cmdline_user_args():
+		_click(stage._chapter_cards[3])
+		_click(start)
+	else:
+		_key(KEY_UP)
+		_key(KEY_TAB)
+		_key(KEY_ENTER)
 	run = stage.boss
-	_check(run != null and run.phase == Boss.Phase.REVEAL and not run.one_round, "Chapter four opens the full fight")
+	_check(run != null and run.phase == Boss.Phase.REVEAL, "Chapter four opens the full fight")
 	if run == null:
 		quit(1)
 		return
+	_check(is_equal_approx(run.model.instrument(2).reach, 170.0) and is_equal_approx(run.model.cooldown(2), 0.90),
+		"The final chapter uses the story instrument profile")
 	_tick(0.33, Vector2.RIGHT)
-	_aim(Boss.MASK_POINT)
+	_aim(run.weak_point())
 	_check(run.position == Boss.START and run.model.shots.is_empty(), "Reveal blocks moving and playing")
 	await _frame("reveal")
 	_wait_phase(Boss.Phase.MASK)
+	_check(run.position == Boss.START and run.action == Boss.Action.ENTER, "The main encounter starts behind the rail")
+	_tick(Boss.ENTRY_TIME * 0.64)
+	_check(run.landed_at == INF and run.stamina == 3 and not run.vulnerable(run.time),
+		"The rail crossing causes no damage and leaves the guard closed")
+	await _frame("step-over")
+	_wait_action(Boss.Action.WINDUP)
+	_check(run.landed_at < INF and run.boss_feet.y >= Boss.LANDING.y, "The boss lands before winding up")
+	await _frame("landed")
 	_tick(Boss.SWEEP_WINDUP * 0.8)
 	_check(run.stamina == 3 and run.attack == Boss.Attack.SWEEP, "Standing in the warning is safe during windup")
 	_tick(Boss.SWEEP_TIME + 0.27)
@@ -57,6 +90,7 @@ func _run() -> void:
 	_check(run.position == Boss.START and run.stamina == 3, "Retry resets the fight")
 	await _check_clearance()
 	_exercise_contacts()
+	_exercise_switching_after_intercept()
 	var instrument := 0
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--instrument="):
@@ -70,37 +104,91 @@ func _run() -> void:
 	_click(_button("返回选关"))
 	_check(stage.showing_chapters and stage._chapter_pick == 3 and stage.boss == null, "Results return to the fourth card")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(stage.progress_path))
+	stage._stop_audio()
+	stage.soundtrack.stop()
+	await create_timer(0.10).timeout
 	stage.free()
 	run = null
 	if failures == 0:
 		print("PASS final boss: instrument %d, both attacks, wave interception, live weak points, outro and save." % instrument)
 	quit(1 if failures else 0)
 
+
 func _check_clearance() -> void:
 	_wait_phase(Boss.Phase.MASK)
-	_go_to(Vector2(400, 268))
-	_tick(maxf(0.0, run.attack_at + Boss.SWEEP_WINDUP + 0.20 - run.time))
-	_go_to(Vector2(400, 237))
-	_check(run.time < run.attack_at + Boss.SWEEP_END + 0.04 and run.stamina == 3,
-		"The trailing end of the warning is safe while the sleeve finishes on the right")
-	_tick(0.45)
-	_check(run.stamina == 3, "Re-entering the lane behind the sleeve takes no damage")
+	_go_to(Vector2(415, 335))
+	_wait_action(Boss.Action.WINDUP)
+	_tick(0.025)
+	var left := run.sweep_direction
+	_go_to(Vector2(534, 335))
+	_tick(maxf(0.0, run.attack_at + Boss.SWEEP_LOCK + 0.015 - run.time))
+	_check(run.sweep_locked and left.x < -0.15 and run.sweep_direction.x > 0.05, "Before lock the target moves the sweep to either side")
+	var origin := run.sweep_origin
+	var direction := run.sweep_direction
+	var end := run.sweep_at(1.0)
+	_go_to(_safe_sweep_spot())
+	_tick(maxf(0.0, run.attack_at + Boss.SWEEP_WINDUP + 0.13 - run.time))
+	_check(run.sweep_origin == origin and run.sweep_direction == direction and run.sweep_at(1.0) == end,
+		"After lock neither the boss feet nor the sweep follow the player")
+	await _frame("sweep")
+	if capture:
+		var art := stage.arena._boss_art
+		var hem := art.hands[0] + Sleeve.hem_offset(-1.0, art.cloth_angles[0]) * art.size_scale
+		var footprint := stage.arena.projection.to_screen(run.sleeve_point(run.time - run.attack_at))
+		_check(hem.distance_to(footprint - Vector2(0, 8)) < 0.25, "The sleeve hem follows the actual strike")
+		var ground := stage.arena.projection.to_screen(run.foot_at(run.time))
+		_check(art.stage_presence == 1.0 and art.lifted_feet.distance_to(ground) < 0.1,
+			"The full actor and its collision anchor share the same ground point")
+	var before_guard := run.time
+	stage._equip(0)
+	_aim_raised()
+	_tick(0.13)
+	_check(run.guard_at > before_guard and run.weak_edge_strength() == 0.0 and run.health_remaining() == 5,
+		"A wave that reaches the closed guard makes contact without opening or damage")
+	await _frame("sleeve-guard")
+	_tick(0.25)
+	_check(run.stamina == 3, "Moving through the nearest safe route avoids the sweep")
+	_wait_action(Boss.Action.OPEN)
+	_check(run.weak_edge_strength() > 0.0, "The mask lights up during its live window")
+	_tick(run._weak_close - run.time + Model.STEP)
+	_check(run.phase == Boss.Phase.MASK and run.attack == Boss.Attack.PAPER and run.health_remaining() == 5,
+		"A missed opening starts the next attack in the same fight")
+	_check(run.weak_edge_strength() == 0.0, "The visible edge switches off at the end of the window")
 	stage._start_boss()
 	run = stage.boss
 
+func _safe_sweep_spot() -> Vector2:
+	var best := Vector2.ZERO
+	var nearest := INF
+	for radius: float in [0.0, 62.0, 92.0, 123.0, 155.0]:
+		for index in range(16):
+			var at := (run.position + Vector2.from_angle(TAU * index / 16.0) * radius).clamp(Boss.PLAY_AREA.position, Boss.PLAY_AREA.end)
+			if at.distance_to(run.sweep_origin) < 67.0 or at.distance_to(run.position) >= nearest:
+				continue
+			var clear := true
+			for step in range(17):
+				if at.distance_to(run.sweep_at(step / 16.0)) < Boss.SLEEVE_RADIUS + 8.0:
+					clear = false
+					break
+			if clear:
+				best = at
+				nearest = at.distance_to(run.position)
+	_check(nearest < INF, "There is a nearby escape path after the lock")
+	return best if nearest < INF else run.position
+
 func _exercise_contacts() -> void:
 	for instrument in range(3):
-		var model := Model.new()
+		var model := Model.new(true)
 		model.state = Model.State.FIGHT
 		model.equipped = instrument
-		var test := Boss.new(model, false, true)
-		test.one_round = false
-		test.position = Vector2(580, 279)
+		var test := Boss.new(model)
+		test._enter(Boss.Phase.MASK)
 		test._begin_attack(Boss.Attack.PAPER, 0.0)
+		test.position = test.paper_origin + Vector2(0, 207)
 		_model_tick(test, Boss.PAPER_WINDUP + [0.32, 0.20, 0.37][instrument])
 		_check(test.papers.size() == 3, "Three papers are spawned and advance along their trajectories")
 		var center := test.papers[1].at(test.time)
-		_check(is_equal_approx(center.y, Boss.PAPER_ORIGIN.y + Boss.PAPER_SPEED * (test.time - test.papers[1].launch)),
+		_check(is_equal_approx(center.y, test.paper_origin.y + Boss.PAPER_SPEED * (test.time - test.papers[1].launch)),
 			"The center paper retains its locked straight direction")
 		test.fire(Vector2.UP, 0.0)
 		_model_tick(test, test.time + 0.18)
@@ -109,30 +197,82 @@ func _exercise_contacts() -> void:
 			_check(test.papers.size() < 2, "A single suona fan cuts multiple papers")
 		_model_tick(test, test.time + 1.4)
 	_exercise_simultaneous_contacts()
-	var model := Model.new()
+	var model := Model.new(true)
 	model.state = Model.State.FIGHT
 	model.equipped = 0
-	var test := Boss.new(model, false, true)
-	test.position = Vector2(480, 269)
-	var open := Boss.SWEEP_END + Boss.RECOVER_TIME
-	var distance := test.position.distance_to(Boss.MASK_POINT) - Boss.WEAK_RADIUS
-	_model_tick(test, open - distance / model.instrument(0).wave_speed + 0.012)
-	test.fire(Vector2.UP, 0.0)
+	var test := Boss.new(model)
+	test.position = Vector2(480, 495)
+	_model_wait(test, Boss.Action.RECOVER)
+	var open := test._weak_open
+	var distance := test.position.distance_to(test.weak_point(open + 0.02)) - Boss.WEAK_RADIUS
+	_model_tick(test, open - distance / model.instrument(0).wave_speed + 0.017)
+	test.fire(test.position.direction_to(test.weak_point(open + 0.02)), 0.0)
 	_check(not test.vulnerable(test.time), "The aimed shot is launched before opening")
-	_model_tick(test, open + 0.08)
-	_check(test.health_remaining() == 4 and test.last_impact >= open, "A pre-fired wave hits only when it arrives during the opening")
+	_model_tick(test, open + 0.16)
+	_check(test.health_remaining() == 4 and test.last_impact >= open, "A pre-fired wave hits only when it arrives during the moving opening")
+	_check(test.weak_edge_strength() == 0.0, "A confirmed hit removes the exposed edge in the same step")
+	_exercise_misses()
+	var corner := Boss.new(Model.new())
+	for at in [Boss.BOSS_AREA.position, Boss.BOSS_AREA.end]:
+		corner.boss_feet = at
+		corner.position = Boss.BOSS_AREA.get_center()
+		corner._end_attack(1.0)
+		var retreat := corner.foot_at(1.0 + Boss.RECOVER_TIME + Boss.OPEN_TIME)
+		_check(Boss.BOSS_AREA.grow(0.02).has_point(retreat) and is_equal_approx(at.distance_to(retreat), Boss.RETREAT_DISTANCE),
+			"Corner chooses an in-bounds retreat instead of stopping at the edge")
+
+func _exercise_misses() -> void:
+	for beyond_range in [false, true]:
+		var model := Model.new(true)
+		model.state = Model.State.FIGHT
+		model.equipped = 2 if beyond_range else 0
+		var fight := Boss.new(model)
+		fight.position = Vector2(480, 495)
+		_model_wait(fight, Boss.Action.OPEN)
+		fight.fire(Vector2.DOWN, 0.0)
+		_model_tick(fight, fight.time + 0.32)
+		_check(fight.guard_at == -INF and fight.health_remaining() == 5,
+			"An out-of-range or misdirected wave produces no boss contact")
+
+func _exercise_switching_after_intercept() -> void:
+	var model := Model.new(true)
+	model.state = Model.State.FIGHT
+	model.equipped = 2
+	var fight := Boss.new(model)
+	fight._enter(Boss.Phase.MASK)
+	fight.boss_feet = Vector2(480, 296)
+	fight.position = fight.boss_feet + Boss.PAPER_OFFSET + Vector2(0, 218)
+	fight._begin_attack(Boss.Attack.PAPER, 0.0)
+	_model_tick(fight, Boss.PAPER_WINDUP + 0.36)
+	_check(fight.papers.size() == 3, "The mixed counter starts with three incoming papers")
+	var bell := fight.fire(Vector2.UP, 0.0)
+	_check(bell != null and bell.instrument == 2, "The player defends with the bell first")
+	_model_wait(fight, Boss.Action.RECOVER)
+	_check(fight.papers.is_empty() and fight.bursts.size() == 3 and fight.stamina == 3,
+		"One close bell wave intercepts all three papers and opens the recovery")
+	model.equipped = 0
+	_model_tick(fight, maxf(fight._weak_open, model.last_fire + 0.21))
+	var target := fight.weak_point(fight.time + 0.12)
+	_check(fight.position.distance_to(target) > bell.range_px + Boss.WEAK_RADIUS,
+		"The retreating mask is out of reach of the bell")
+	var pipa := fight.fire(fight.position.direction_to(target), 0.0)
+	_check(pipa != null and fight.time < model.ready_at[2], "The pipa can answer while the bell cools down")
+	_model_tick(fight, fight.time + 0.26)
+	_check(fight.health_remaining() == Boss.MAX_HEALTH - 1, "The pipa lands one counter during the same retreat")
 
 func _exercise_simultaneous_contacts() -> void:
-	var bell := Model.new()
+	var bell := Model.new(true)
 	bell.state = Model.State.FIGHT
 	bell.equipped = 2
-	var defence := Boss.new(bell, false, true)
-	defence.position = Vector2(580, 274)
+	var defence := Boss.new(bell)
+	defence._enter(Boss.Phase.MASK)
 	defence._begin_attack(Boss.Attack.PAPER, 0.0)
+	defence.position = defence.paper_origin + Vector2(0, 202)
 	_model_tick(defence, Boss.PAPER_WINDUP + 0.05)
 	var paper := Boss.FlyingPaper.new()
 	paper.direction = Vector2.DOWN
-	paper.launch = defence.time - (defence.position.y - Boss.PAPER_ORIGIN.y - 20.0) / Boss.PAPER_SPEED
+	paper.origin = defence.paper_origin
+	paper.launch = defence.time - (defence.position.y - paper.origin.y - 20.0) / Boss.PAPER_SPEED
 	paper.exit_at = defence.time + 0.5
 	defence.papers.assign([paper])
 	defence.fire(Vector2.UP, 0.0)
@@ -140,19 +280,25 @@ func _exercise_simultaneous_contacts() -> void:
 	_check(defence.papers.is_empty() and defence.bursts.size() == 1 and defence.stamina == 3,
 		"An intercept wins when both the bell front and the paper can contact in the same step")
 
-	var strings := Model.new()
+	var strings := Model.new(true)
 	strings.state = Model.State.FIGHT
 	strings.equipped = 0
-	var offence := Boss.new(strings, false, true)
-	offence.one_round = false
-	offence.position = Vector2(480, 277)
-	_model_tick(offence, Boss.SWEEP_END + Boss.RECOVER_TIME + 0.1)
-	var first := offence.fire(Vector2.UP, 0.0)
+	var offence := Boss.new(strings)
+	offence.position = Vector2(480, 495)
+	_model_wait(offence, Boss.Action.OPEN)
+	var first := offence.fire(offence.position.direction_to(offence.weak_point(offence.time + 0.15)), 0.0)
 	var second := strings._make_shot(0, first.origin, first.direction, false, false)
 	strings.shots.append(second)
 	offence._launch_times[second.id] = offence.time
 	_model_tick(offence, offence.time + 0.2)
 	_check(offence.folds == 1 and offence.health_remaining() == 4, "Two simultaneous waves spend one opening")
+
+func _model_wait(test: Boss, wanted: Boss.Action) -> void:
+	for index in range(960):
+		if test.action == wanted:
+			return
+		test.tick(Model.STEP)
+	_check(false, "The model reaches action %d" % wanted)
 
 func _model_tick(test: Boss, wanted: float) -> void:
 	while test.time < wanted and test.phase not in [Boss.Phase.WON, Boss.Phase.LOST]:
@@ -171,26 +317,37 @@ func _route(instrument: int) -> void:
 			_tick(run._weak_close - run.time + Model.STEP)
 			_check(run.attack == Boss.Attack.PAPER, "The next dual-sleeve round starts with paper after a missed opening")
 			await _defend_to_open(hit)
-		var point := run.weak_point()
-		var offset := [Vector2(-96, 268), Vector2(56, 169), Vector2(8, 130)][instrument] as Vector2
-		_go_to(point + offset)
-		_check(run.vulnerable(run.time), "Instrument %d can reach the opening in time" % instrument)
+		var first_target := run.weak_point()
+		_tick(0.13)
+		_check(run.weak_point().distance_to(first_target) > 4.0, "A vulnerable target travels with the retreat")
+		for step in range(115):
+			var delta := run.weak_point(run.time + 0.14) - run.position
+			if delta.length() <= [252.0, 168.0, 116.0][instrument]:
+				break
+			_tick(Model.STEP, delta.normalized())
+		_check(run.vulnerable(run.time), "Instrument %d can chase the opening in time" % instrument)
+		if hit == 0 or hit >= 3:
+			await _frame("exposed-%d" % hit)
 		if hit == 0:
 			var clock := run.time
+			var feet := run.boss_feet
 			stage._lose_focus()
 			stage._process(0.32)
-			_check(run.time == clock and stage.paused, "Loss of focus freezes the exposed mask")
+			_check(run.time == clock and run.boss_feet == feet and stage.paused, "Focus loss freezes the retreat")
 			stage._gain_focus()
 			_key(KEY_ESCAPE)
 		var next_beat := ceilf(run.time / Model.BEAT) * Model.BEAT
-		_tick(next_beat - run.time + (0.018 if hit % 2 == 0 else 0.19))
-		_aim(point)
+		var cast_at := next_beat + (0.018 if hit % 2 == 0 else 0.19)
+		if cast_at < run._weak_close - 0.23 and cast_at - run.time < 0.64:
+			_tick(cast_at - run.time)
+		var timed := Model.beat_near(run.time)
+		_aim_raised()
 		_check(run.health_remaining() == 5 - hit, "The input alone cannot damage the boss")
-		_tick(0.29)
-		_check(run.health_remaining() == 4 - hit and run.on_beat_hit == (hit % 2 == 0), "The wave reaches live target %d" % hit)
+		_tick(0.27)
+		_check(run.health_remaining() == 4 - hit and run.on_beat_hit == timed, "The wave reaches the moving target %d" % hit)
 		_check(stage.boss_health_bar._remaining == run.health_remaining(), "Health UI changes when the wave hits")
 		await _frame("impact-%d" % hit)
-		var stagger := run.last_impact + Boss.STAGGER_TIME + (Model.BEAT if hit % 2 == 0 else 0.0)
+		var stagger := run.last_impact + Boss.STAGGER_TIME + (Model.BEAT if timed else 0.0)
 		_tick(maxf(0.0, stagger - run.time - 0.018))
 		_check(run.action == Boss.Action.STAGGER, "The next attack respects the stagger length")
 		_tick(0.045)
@@ -203,35 +360,51 @@ func _route(instrument: int) -> void:
 				"Only the cuff that ends the current combination is torn")
 	_wait_phase(Boss.Phase.WON)
 
+
 func _defend_to_open(hit: int) -> void:
 	var handled := -INF
-	for step in range(850):
+	for step in range(1100):
 		if run.vulnerable(run.time) or not run.fighting():
 			return
 		if run.action == Boss.Action.WINDUP and run.attack_at != handled:
 			handled = run.attack_at
 			if run.attack == Boss.Attack.SWEEP:
-				_go_to(Vector2(480, 274))
+				_tick(maxf(0.0, run.attack_at + Boss.SWEEP_LOCK + 0.012 - run.time))
+				_go_to(_safe_sweep_spot())
 				_tick(maxf(0.0, run.attack_at + Boss.SWEEP_WINDUP + 0.15 - run.time))
 				await _frame("sweep-%d" % hit)
 			else:
-				_go_to(Vector2(480, 274))
-				_tick(maxf(0.0, run.attack_at + Boss.PAPER_LOCK + 0.025 - run.time))
+				var origin := run.paper_origin
+				if run.position.distance_to(origin) < 143.0:
+					var away := origin.direction_to(run.position)
+					if away == Vector2.ZERO:
+						away = Vector2.DOWN
+					_go_to((origin + away * 145.0).clamp(Boss.PLAY_AREA.position, Boss.PLAY_AREA.end))
+				_tick(maxf(0.0, run.attack_at + Boss.PAPER_LOCK + 0.015 - run.time))
 				await _frame("paper-lock-%d" % hit)
 				var aim := run.paper_aim
-				var offset := run.position - Boss.PAPER_ORIGIN
-				var middle := Boss.PAPER_ORIGIN + aim * offset.length()
-				_go_to(Boss.PAPER_ORIGIN + (middle - Boss.PAPER_ORIGIN).rotated(Boss.PAPER_SPREAD * 0.5))
+				var distance := maxf(112.0, run.position.distance_to(origin))
+				var gap := origin + aim.rotated(Boss.PAPER_SPREAD * 0.5) * distance
+				if not Boss.PLAY_AREA.grow(0.03).has_point(gap):
+					gap = origin + aim.rotated(-Boss.PAPER_SPREAD * 0.5) * distance
+				_go_to(gap.clamp(Boss.PLAY_AREA.position, Boss.PLAY_AREA.end))
 				_tick(maxf(0.0, run.attack_at + Boss.PAPER_WINDUP + 0.001 - run.time))
 				await _frame("paper-release-%d" % hit)
-				if capture:
-					var muzzle := stage.arena.projection.to_screen(Boss.PAPER_ORIGIN)
-					_check(stage.arena._boss_art.hands[1].distance_to(muzzle) < 0.2, "The releasing wrist matches the projectile origin")
-				_tick(maxf(0.0, run.attack_at + Boss.PAPER_WINDUP + 0.21 - run.time))
-				_check(run.paper_aim == aim and run.papers.size() == 3, "All three papers preserve the lock")
+				if capture and run.time - run.attack_at < Boss.PAPER_WINDUP + 0.02:
+					var muzzle := stage.arena.projection.to_screen(origin)
+					_check(stage.arena._boss_art.hands[1].distance_to(muzzle) < 0.25, "The moving actor releases from the same muzzle")
+				_tick(maxf(0.0, run.attack_at + Boss.PAPER_WINDUP + 0.16 - run.time))
+				_check(run.paper_aim == aim and run.paper_origin == origin, "Released papers preserve the lock and muzzle")
 				await _frame("paper-flight-%d" % hit)
 		_tick(Model.STEP)
 	_check(false, "A recovered attack exposes a target")
+
+func _aim_raised() -> void:
+	stage._reset_clock()
+	var arena := stage.arena
+	var at := arena._boss_art.aim_anchor(run, run.time)
+	_check(arena.aim_point(at).distance_to(run.weak_point()) < 0.05, "Clicking the raised weak point maps to the actual live world target")
+	_click_at(arena.get_global_transform_with_canvas() * at)
 
 func _go_to(at: Vector2) -> void:
 	for step in range(500):
@@ -276,6 +449,13 @@ func _tick(duration: float, direction := Vector2.ZERO) -> void:
 		run.tick(Model.STEP, direction)
 		stage._process_boss(0.0)
 
+func _wait_action(wanted: Boss.Action) -> void:
+	for index in range(820):
+		if run.action == wanted:
+			return
+		_tick(Model.STEP)
+	_check(false, "Reached action %d" % wanted)
+
 func _wait_phase(wanted: Boss.Phase, limit := 5.0) -> void:
 	for index in range(ceili(limit / Model.STEP)):
 		if run.phase == wanted:
@@ -318,7 +498,7 @@ func _frame(label: String) -> void:
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
 	var shot := root.get_texture().get_image()
-	var path := "res://build/boss-combat-qa/%dx%d-%s.jpg" % [shot.get_width(), shot.get_height(), label]
+	var path := "res://build/boss-cues-audio-qa/%dx%d-%s.jpg" % [shot.get_width(), shot.get_height(), label]
 	_check(shot.save_jpg(path, 0.94) == OK, "Save frame " + label)
 
 func _check(valid: bool, message: String) -> void:

@@ -54,6 +54,8 @@ func _run() -> void:
 	await _checkpoint("move")
 	var game := stage.model
 	_check(game.practicing and stage.tutorial.step == Tutorial.Step.MOVE and stage.arena.show_practice_marker, "First lesson shows the movement marker")
+	_check(is_equal_approx(game.instrument(0).width, 22.0) and is_equal_approx(game.cooldown(2), 0.90),
+		"The chapter one tutorial uses the story profile")
 	_check_lesson_sign(Tutorial.Step.MOVE)
 
 	stage._lose_focus()
@@ -113,7 +115,11 @@ func _run() -> void:
 	await _checkpoint("bells")
 	_click(stage.transfer[2])
 	_shoot(game.monsters[0].position)
-	_ticks(85)
+	_ticks(8)
+	var cooldown_left := clampf((game.ready_at[2] - game.time) / 0.90, 0.0, 1.0)
+	_check(cooldown_left > 0.0 and is_equal_approx(stage.transfer_progress[2].size.x, 71.0 * cooldown_left),
+		"The instrument HUD displays the story bell cooldown")
+	_ticks(77)
 	_check(stage.tutorial == null and stage.model.lamps == 3 and stage.model.wave_count() == 2, "Bells complete training and light all three lamps")
 	_check(not stage.lesson_sign.visible and stage.wave_counter.visible and stage.score_label.visible,
 		"Combat hides the practice sign and restores regular stats")
@@ -446,6 +452,7 @@ func _check_handoff(preview: Model) -> void:
 
 func _play_battle() -> void:
 	var game := stage.model
+	_check(is_equal_approx(game.instrument(2).reach, 170.0), "The story battle loads the same profile after the tutorial")
 	var wave := 0
 	var beat := 0
 	for batch in range(1500):

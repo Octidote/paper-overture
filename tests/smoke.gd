@@ -1,6 +1,7 @@
 extends SceneTree
 
 const Model = preload("res://stage_model.gd")
+const Endless = preload("res://endless_run.gd")
 
 var failures := 0
 
@@ -30,6 +31,43 @@ func _probe(index: int, at: Vector2) -> bool:
 	var paper := Model.Monster.new()
 	paper.position = at
 	return Model.contains(shot, paper)
+
+func story_instrument_balance() -> void:
+	var story := Model.new(true)
+	story.begin(false)
+	story.position = Vector2(400, 270)
+	story.equipped = 2
+	var bell := story.cast(Vector2.UP, 0.20)
+	bell.travel = bell.range_px
+	check(is_equal_approx(bell.range_px, 170.0) and is_equal_approx(bell.speed, 1050.0),
+		"Story bells use the tuned reach and wave speed")
+	check(Model.reaches(bell, story.position + Vector2(170, 0), 0.0)
+		and Model.reaches(bell, story.position + Vector2(-164, 0), 0.0)
+		and not Model.reaches(bell, story.position + Vector2(0, 170.5), 0.0), "The bell boundary is radial")
+
+	story.equipped = 0
+	check(story.cast(Vector2.RIGHT, 0.409) == null, "Switching does not bypass the shared 0.21 second gap")
+	var pipa := story.cast(Vector2.RIGHT, 0.41)
+	pipa.travel = pipa.range_px
+	check(is_equal_approx(pipa.width, 22.0) and is_equal_approx(pipa.range_px, 365.0)
+		and is_equal_approx(pipa.force, 480.0), "The story pipa is wider at its existing range and force")
+	check(Model.reaches(pipa, story.position + Vector2(250, 22), 0.0)
+		and not Model.reaches(pipa, story.position + Vector2(250, 22.5), 0.0), "The pipa line ends at its configured half width")
+
+	story.equipped = 1
+	var suona := story.cast(Vector2.RIGHT, 0.74)
+	check(is_equal_approx(suona.range_px, 222.0) and is_equal_approx(suona.force, 720.0)
+		and is_equal_approx(story.cooldown(1), 0.48), "The suona retains its strong push and cooldown")
+	story.equipped = 2
+	check(story.cast(Vector2.UP, 1.099) == null and story.cast(Vector2.UP, 1.10) != null,
+		"Switching back preserves the bell's 0.90 second cooldown")
+	story.levels[2] = 1
+	check(is_equal_approx(story.cooldown(2), 0.77), "The first bell upgrade remains at 0.77 seconds")
+
+	var endless := Endless.new()
+	check(is_equal_approx(endless.instrument(0).width, 19.0) and is_equal_approx(endless.instrument(2).reach, 145.0)
+		and is_equal_approx(endless.instrument(2).wave_speed, 930.0) and is_equal_approx(endless.cooldown(2), 1.04),
+		"Opening a story run never changes the endless profile")
 
 func rules() -> void:
 	check(Model.beat_near(Model.BEAT - 0.100), "Early edge of beat window")
@@ -153,6 +191,7 @@ func _initialize() -> void:
 		quit(1 if failures else 0)
 		return
 	rules()
+	story_instrument_balance()
 	for entry in [[0, 0, 1, 1], [1, 1, 2, 2]]:
 		var sequence: Array[int] = []
 		sequence.assign(entry)

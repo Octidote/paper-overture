@@ -4,6 +4,7 @@ const Model = preload("res://stage_model.gd")
 const Arena = preload("res://arena.gd")
 const TitleBackdrop = preload("res://title_backdrop.gd")
 const ImpactAudio = preload("res://impact_audio.gd")
+const InstrumentAudio = preload("res://instrument_audio.gd")
 const Tutorial = preload("res://tutorial.gd")
 const ChapterTransition = preload("res://chapter_transition.gd")
 const ChapterDialogue = preload("res://chapter_dialogue.gd")
@@ -30,6 +31,11 @@ const ARENA_BEAT = preload("res://assets/arena-beat.wav")
 const CHEST_UI = preload("res://assets/chest-interface.png")
 const OPERA_UI = preload("res://assets/opera-ui.png")
 const TITLE_WORDMARK = preload("res://assets/title-wordmark.png")
+const CHAPTER_SCROLL = preload("res://assets/chapter-scroll-signs.png")
+const CHAPTER_SCROLL_WITHOUT_BANNERS = preload("res://assets/chapter-scroll-tall.png")
+const CHAPTER_SCROLL_HEADING = preload("res://assets/chapter-scroll-heading.png")
+const CHAPTER_SCROLL_HEADING_CROP := Rect2(90, 65, 1976, 551)
+const CHAPTER_SCROLL_SHADER = preload("res://chapter_scroll.gdshader")
 const BEAM_ART := Rect2(19, 136, 1547, 158)
 const PLAQUE_ART := Rect2(309, 415, 966, 174)
 const BASE_ART := Rect2(20, 703, 1546, 194)
@@ -55,8 +61,20 @@ const CHAPTER_THREE_TITLE := "第三关 · 街巷接奏"
 const BOSS_TITLE := "第四关 · 空面伶"
 const BOSS_HEALTH_AT := Vector2(405, 100)
 const CHAPTER_TITLES := [STORY_TITLE, CHAPTER_TWO_TITLE, CHAPTER_THREE_TITLE, BOSS_TITLE]
-const CHAPTER_ART := ["res://assets/chapter-preview-chest.jpg", "res://assets/chapter-preview-forest.jpg",
-	"res://assets/chapter-preview-rehearsal.jpg", "res://assets/chapter-preview-boss.jpg"]
+const CHAPTER_SCROLL_EDGES := [67.0, 349.0, 623.0, 911.0, 1184.0]
+const CHAPTER_SCROLL_RECT := Rect2(16, 74, 1218, 574)
+const CHAPTER_SCROLL_HITS_Y := 128.0
+const CHAPTER_INSCRIPTIONS := [
+	{"rect": Rect2(154, 398, 91, 31), "size": 21, "step": 0.0, "ink": Color("#211509"), "shade": Color("#ddb47759"),
+		"cleared": Vector2(169, 435), "selected": Vector2(241, 434)},
+	{"rect": Rect2(385, 396, 34, 108), "size": 23, "step": 23.0, "ink": Color("#f3cb8e"), "shade": Color("#30231a"),
+		"cleared": Vector2(350, 513), "selected": Vector2(427, 467)},
+	{"rect": Rect2(654, 335, 37, 94), "size": 21, "step": 20.5, "ink": Color("#f5d7a0"), "shade": Color("#171a15"),
+		"cleared": Vector2(626, 446), "selected": Vector2(702, 426)},
+	{"rect": Rect2(1109, 171, 42, 90), "size": 22, "step": 24.0, "light_x": 1056.0,
+		"ink": Color("#f8dfb3"), "shade": Color("#272c24"),
+		"cleared": Vector2(1035, 178), "selected": Vector2(1115, 262)},
+]
 const CHAPTER_GOALS := ["学会三件乐器，守住戏台灯火。", "过松径与溪桥，护送旅人进镇。",
 	"接齐五站的空拍，完成灯棚合奏。", "躲过水袖和飞纸，用音浪击中破绽。"]
 const REHEARSAL_CHART_SIZE := Vector2(1060, 280)
@@ -99,6 +117,7 @@ var boss_snap: AudioStreamPlayer
 var boss_wipe: AudioStreamPlayer
 var boss_drum: AudioStreamPlayer
 var boss_clapper: AudioStreamPlayer
+var boss_land: AudioStreamPlayer
 var rehearsal_audio: Array[AudioStreamPlayer] = []
 var rehearsal_panel: RehearsalScore
 var _seal_paper := _atlas_piece(OPERA_UI, VERMILION_ART)
@@ -119,8 +138,11 @@ var _key_buttons: Array[Button] = []
 var _key_status: Label
 var _fps_choice: OptionButton
 var _chapter_pick := 0
-var _chapter_actions: Array[Control] = []
 var _chapter_cards: Array[Button] = []
+var _chapter_tags: Array[Panel] = []
+var _chapter_scroll_material: ShaderMaterial
+var _chapter_selection: Panel
+var _chapter_goal: Label
 var _chapter_cleared: Array[int] = []
 var _tea_demo_seen := false
 var _windowed_size := Vector2i(SIZE)
@@ -162,8 +184,9 @@ var _branch_picker := -1
 var drum := AudioStreamPlayer.new()
 var soundtrack := Soundtrack.new()
 var _soundtrack_unfocused := false
-var action_audio: Array[AudioStreamPlayer] = []
-var echo_audio: AudioStreamPlayer
+var instrument_audio := InstrumentAudio.new()
+var boss_open_audio: AudioStreamPlayer
+var boss_guard_audio: AudioStreamPlayer
 var lamp_audio: AudioStreamPlayer
 var impact_audio := ImpactAudio.new()
 var muted := false
@@ -406,9 +429,7 @@ func _build_audio() -> void:
 	drum.bus = &"Beat"
 	add_child(drum)
 	add_child(soundtrack)
-	for pair in [["pipa", -1.0], ["suona", -3.0], ["bells", -2.0]]:
-		action_audio.append(_clip(pair[0], pair[1]))
-	echo_audio = _clip("bells", -10.0)
+	add_child(instrument_audio)
 	lamp_audio = _clip("impact", -8.0, 2)
 	chapter_audio = _clip("chapter-transition", -3.0, 1)
 	escort_audio = _clip("wood-chain", -7.0, 1)
@@ -416,8 +437,10 @@ func _build_audio() -> void:
 	boss_wipe = _clip("chapter-wing", -8.0, 1)
 	boss_drum = _clip("rehearsal-drum", -6.0, 2, &"Beat")
 	boss_clapper = _clip("rehearsal-clapper", -9.0, 2, &"Beat")
-	for pair in [["rehearsal-pipa", -1.0], ["rehearsal-suona", -6.0], ["rehearsal-bells", -5.0],
-		["rehearsal-clapper", -9.0], ["rehearsal-drum", -6.0]]:
+	boss_land = _clip("chest-drop", -16.0, 1)
+	boss_open_audio = _clip("boss-sleeve-open", -7.0, 1)
+	boss_guard_audio = _clip("boss-sleeve-block", -5.0, 1)
+	for pair in [["rehearsal-clapper", -9.0], ["rehearsal-drum", -6.0]]:
 		rehearsal_audio.append(_clip(pair[0], pair[1], 2))
 	add_child(impact_audio)
 
@@ -454,8 +477,9 @@ func _drum_resume() -> void:
 func _stop_audio() -> void:
 	drum.stop()
 	chapter_audio.stop()
-	for player in action_audio + rehearsal_audio + [echo_audio, lamp_audio, escort_audio, boss_snap, boss_wipe,
-			boss_drum, boss_clapper]:
+	instrument_audio.stop()
+	for player in rehearsal_audio + [lamp_audio, escort_audio, boss_snap, boss_wipe,
+			boss_drum, boss_clapper, boss_land, boss_open_audio, boss_guard_audio]:
 		player.stop()
 		player.stream_paused = false
 	impact_audio.stop()
@@ -530,7 +554,7 @@ func _load_story_progress() -> void:
 	_tea_demo_seen = 3 in _chapter_cleared or config.get_value("story", "tea_demo_seen", false) == true
 
 func _record_story_clear() -> void:
-	if mode != Mode.STORY or model.state != Model.State.WON or (boss != null and boss.one_round):
+	if mode != Mode.STORY or model.state != Model.State.WON:
 		return
 	var chapter := 4 if boss != null else 3 if rehearsal != null else 2 if model.escort != null else 1
 	if chapter in _chapter_cleared:
@@ -608,7 +632,7 @@ func _new_round(instrument_index: int) -> void:
 	model.begin()
 	_begin_run()
 
-func _reset_run(keep_transition := false) -> void:
+func _reset_run(keep_transition := false, story_combat := false) -> void:
 	_choosing_starter = false
 	_branch_picker = -1
 	if not keep_transition:
@@ -636,7 +660,7 @@ func _reset_run(keep_transition := false) -> void:
 		_clear_chapter()
 		arena.position = STAGE_AT
 		arena.scale = Vector2.ONE * STAGE_SCALE
-	model = Model.new()
+	model = Model.new(story_combat)
 	arena.model = model
 	arena.clear_effects()
 	arena.attack_pose = null
@@ -665,7 +689,7 @@ func _begin_run() -> void:
 	arena.queue_redraw()
 
 func _open_story() -> void:
-	_reset_run()
+	_reset_run(false, true)
 	mode = Mode.STORY
 	story_intro = true
 	_begin_run()
@@ -690,7 +714,7 @@ func _start_tutorial() -> void:
 	_begin_run()
 
 func _start_story_battle() -> void:
-	_reset_run()
+	_reset_run(false, true)
 	mode = Mode.STORY
 	model.start_battle(Tutorial.battle_waves())
 	_begin_run()
@@ -701,7 +725,7 @@ func _start_escort(from_bridge: bool) -> void:
 	_begin_run()
 
 func _prepare_escort(from_bridge: bool, keep_transition := false) -> void:
-	_reset_run(keep_transition)
+	_reset_run(keep_transition, true)
 	mode = Mode.STORY
 	model.start_escort(from_bridge)
 	arena.use_forest(true)
@@ -729,19 +753,16 @@ func _interact_rehearsal() -> void:
 		_reset_clock()
 		_update_hud()
 
-func _start_boss(confirm_after_reveal := false, one_round := false) -> void:
-	_reset_run()
+func _start_boss(confirm_after_reveal := false) -> void:
+	_reset_run(false, true)
 	mode = Mode.STORY
 	model.state = Model.State.FIGHT
-	boss = CurtainBoss.new(model, confirm_after_reveal, one_round)
+	boss = CurtainBoss.new(model, confirm_after_reveal)
 	model.position = boss.position
 	model.aim = boss.direction
 	arena.transform = Transform2D.IDENTITY
 	arena.use_boss(boss)
 	_begin_run()
-
-func _start_boss_trial() -> void:
-	_start_boss(false, true)
 
 func _accept_boss_challenge() -> void:
 	if boss == null or not boss.accept_challenge():
@@ -765,8 +786,6 @@ func _return_menu() -> void:
 func _retry_result() -> void:
 	if endless != null:
 		_open_endless_picker(_last_starter_index)
-	elif boss != null and boss.one_round:
-		_start_boss_trial()
 	elif boss != null:
 		_start_boss()
 	elif rehearsal != null:
@@ -1015,15 +1034,16 @@ func _pause() -> void:
 	paused = not paused
 	_sync_soundtrack()
 	if boss != null:
-		for voice in action_audio + [boss_snap, boss_wipe, lamp_audio, boss_drum, boss_clapper]:
-			if voice.playing:
-				voice.stream_paused = paused
+		instrument_audio.set_paused(paused)
+		for voice in [boss_snap, boss_wipe, lamp_audio, boss_drum, boss_clapper, boss_land,
+				boss_open_audio, boss_guard_audio]:
+			voice.stream_paused = paused
 	elif rehearsal == null:
 		_stop_audio()
 	else:
+		instrument_audio.set_paused(paused)
 		for voice in rehearsal_audio:
-			if voice.playing:
-				voice.stream_paused = paused
+			voice.stream_paused = paused
 	_reset_clock()
 	if not paused:
 		_drum_resume()
@@ -1040,6 +1060,10 @@ func _redraw_cover(focus_settings := false) -> void:
 	settings_sound = null
 	settings_display = null
 	_chapter_cards.clear()
+	_chapter_tags.clear()
+	_chapter_scroll_material = null
+	_chapter_selection = null
+	_chapter_goal = null
 	_key_buttons.clear()
 	_key_status = null
 	_fps_choice = null
@@ -1115,60 +1139,114 @@ func _story_intro_cover() -> void:
 	_focus_menu_button.call_deferred(start)
 
 func _chapter_select_cover() -> void:
-	_rect(cover_copy, Rect2(Vector2.ZERO, SIZE), Color("#1017119f"))
-	_paper_sheet(cover_copy, Rect2(135, 89, 980, 602))
-	_fold_corner(cover_copy, Vector2(1111, 93), 27.0, FOLD)
-	_label(cover_copy, "剧情选关", Rect2(182, 125, 600, 73), 46, INK, false, true)
-	_label(cover_copy, "已通关 %d / %d" % [_chapter_cleared.size(), CHAPTER_TITLES.size()], Rect2(924, 151, 140, 30), 17, INK, true)
-	_rect(cover_copy, Rect2(182, 208, 886, 1), Color("#97513971"))
+	var scroll := _rect(cover_copy, Rect2(Vector2.ZERO, SIZE), Color("#142822"))
+	_chapter_scroll_material = ShaderMaterial.new()
+	_chapter_scroll_material.shader = CHAPTER_SCROLL_SHADER
+	_chapter_scroll_material.set_shader_parameter("panorama", CHAPTER_SCROLL)
+	_chapter_scroll_material.set_shader_parameter("panorama_without_banners", CHAPTER_SCROLL_WITHOUT_BANNERS)
+	_chapter_scroll_material.set_shader_parameter("canvas_size", SIZE)
+	_chapter_scroll_material.set_shader_parameter("scroll_rect", Vector4(CHAPTER_SCROLL_RECT.position.x,
+		CHAPTER_SCROLL_RECT.position.y, CHAPTER_SCROLL_RECT.size.x, CHAPTER_SCROLL_RECT.size.y))
+	scroll.material = _chapter_scroll_material
+	var title := TextureRect.new()
+	title.name = "ScrollHeading"
+	title.accessibility_name = "剧情选关"
+	title.texture = _atlas_piece(CHAPTER_SCROLL_HEADING, CHAPTER_SCROLL_HEADING_CROP)
+	title.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	title.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	title.position = Vector2(484, 12)
+	title.size = Vector2(282, 79)
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cover_copy.add_child(title)
+	_rect(cover_copy, Rect2(352, 54, 110, 1), Color("#b4896185"))
+	_rect(cover_copy, Rect2(788, 54, 110, 1), Color("#b4896185"))
 	for index in range(CHAPTER_TITLES.size()):
-		var area := Rect2(182 + 453 * (index % 2), 226 + 176 * floori(index / 2.0), 433, 163)
+		var left: float = CHAPTER_SCROLL_EDGES[index]
+		var width: float = CHAPTER_SCROLL_EDGES[index + 1] - left
+		var area := Rect2(left, CHAPTER_SCROLL_HITS_Y, width, 426)
 		var card := _button(cover_copy, "", area, _pick_chapter.bind(index))
 		card.name = "ChapterCard%d" % (index + 1)
 		card.focus_mode = Control.FOCUS_ALL
 		card.tooltip_text = CHAPTER_TITLES[index]
 		card.focus_entered.connect(_pick_chapter.bind(index))
-		var photo := TextureRect.new()
-		photo.texture = load(CHAPTER_ART[index])
-		photo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		photo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-		photo.position = Vector2(9, 9)
-		photo.size = Vector2(160, 145)
-		photo.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		card.add_child(photo)
-		var cleared := _chapter_cleared.has(index + 1)
-		_rect(card, Rect2(77, 19, 83, 27), Color("#2a4637ed") if cleared else Color("#24251de6"))
-		_label(card, "已通关" if cleared else "未通关", Rect2(77, 19, 83, 27), 15, PAPER, true)
-		_label(card, CHAPTER_TITLES[index], Rect2(185, 30, 232, 38), 23, INK, false, true)
-		var goal := _label(card, "", Rect2(185, 74, 222, 54), 17, INK)
-		goal.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
-		goal.text = CHAPTER_GOALS[index]
+		card.mouse_entered.connect(_shade_chapter_tag.bind(index))
+		card.mouse_exited.connect(_shade_chapter_tag.bind(index))
+		var inscription: Dictionary = CHAPTER_INSCRIPTIONS[index]
+		var tag := _chapter_lettering(card, CHAPTER_TITLES[index].get_slice(" · ", 1), inscription)
+		if _chapter_cleared.has(index + 1):
+			var stamp_at: Vector2 = inscription.cleared
+			var cleared := _chapter_seal(card, "已通关", Rect2(stamp_at - card.position, Vector2(67, 27)), 16)
+			cleared.name = "ClearedSeal"
+			cleared.rotation = -0.10
 		_chapter_cards.append(card)
-	var back := _menu_button(cover_copy, "返回", Rect2(182, 599, 156, 50), _toggle_chapters)
-	var trial := _menu_button(cover_copy, "单轮试打", Rect2(610, 599, 215, 50), _start_boss_trial)
-	var start := _menu_button(cover_copy, "开始关卡", Rect2(849, 599, 219, 50), _start_selected_chapter)
-	_chapter_actions.assign([start, trial, back])
+		_chapter_tags.append(tag)
+	_chapter_selection = _chapter_seal(cover_copy, "选", Rect2(0, 0, 31, 31), 22)
+	_chapter_selection.name = "SelectedChapterSeal"
+	_chapter_selection.rotation = 0.09
+	_chapter_goal = _label(cover_copy, "", Rect2(235, 556, 780, 49), 25, INK, true, true)
+	var back := _menu_button(cover_copy, "返回", Rect2(388, 649, 198, 52), _toggle_chapters)
+	var start := _menu_button(cover_copy, "开始关卡", Rect2(620, 649, 242, 52), _start_selected_chapter)
+	var navigation: Array[Control] = []
+	navigation.append_array(_chapter_cards)
+	navigation.append_array([start, back])
+	_link_menu_focus(navigation)
 	_pick_chapter(_chapter_pick)
 	_focus_menu_button.call_deferred(_chapter_cards[_chapter_pick])
 
 func _pick_chapter(index: int) -> void:
 	_chapter_pick = index
-	_chapter_actions[1].visible = index == 3
-	var navigation: Array[Control] = []
-	navigation.append_array(_chapter_cards)
-	for action in _chapter_actions:
-		if action.visible:
-			navigation.append(action)
-	_link_menu_focus(navigation)
+	var inscription: Dictionary = CHAPTER_INSCRIPTIONS[index]
+	var engraving: Rect2 = inscription.rect
+	var scene_x: float = inscription.get("light_x", engraving.get_center().x)
+	_chapter_selection.position = inscription.selected
+	_chapter_scroll_material.set_shader_parameter("selected_x",
+		(scene_x - CHAPTER_SCROLL_RECT.position.x) / CHAPTER_SCROLL_RECT.size.x)
+	_chapter_goal.text = CHAPTER_GOALS[index]
 	for current in range(_chapter_cards.size()):
-		var card := _chapter_cards[current]
-		var selected := current == index
-		var border := Color("#9b4833") if selected else Color("#9f8b6c")
-		var paper := Color("#f8e5bc") if selected else Color("#e5cfa6")
-		card.add_theme_stylebox_override("normal", _flat_box(paper, border, 3 if selected else 1))
-		card.add_theme_stylebox_override("hover", _flat_box(paper.lightened(0.13), VERMILION, 3))
-		card.add_theme_stylebox_override("pressed", _flat_box(paper.darkened(0.08), VERMILION, 3))
-		card.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+		_shade_chapter_tag(current)
+
+func _shade_chapter_tag(index: int) -> void:
+	if index >= _chapter_tags.size():
+		return
+	var bright := index == _chapter_pick or _chapter_cards[index].is_hovered()
+	_chapter_tags[index].modulate = Color.WHITE if bright else Color("#f1e7d5")
+
+func _chapter_lettering(card: Button, caption: String, inscription: Dictionary) -> Panel:
+	var area: Rect2 = inscription.rect
+	var field := Panel.new()
+	field.name = "ChapterTag"
+	field.position = area.position - card.position
+	field.size = area.size
+	field.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	field.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	card.add_child(field)
+	var step: float = inscription.step
+	if step == 0.0:
+		_chapter_ink(field, caption, Rect2(Vector2.ZERO, area.size), inscription)
+	else:
+		var glyphs := caption.split("")
+		var row_height: float = inscription.size + 10.0
+		var first_row := (area.size.y - row_height - step * (glyphs.size() - 1)) * 0.5
+		for row in range(glyphs.size()):
+			var line := Rect2(0, first_row + step * row, area.size.x, row_height)
+			_chapter_ink(field, glyphs[row], line, inscription)
+	return field
+
+func _chapter_ink(parent: Control, caption: String, area: Rect2, inscription: Dictionary) -> void:
+	var lettering := _label(parent, caption, area, int(inscription.size), inscription.ink, true, true)
+	lettering.add_theme_color_override("font_shadow_color", inscription.shade)
+	lettering.add_theme_constant_override("shadow_offset_x", 0)
+	lettering.add_theme_constant_override("shadow_offset_y", 1)
+
+func _chapter_seal(parent: Control, caption: String, area: Rect2, height: int) -> Panel:
+	var seal := Panel.new()
+	seal.position = area.position
+	seal.size = area.size
+	seal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	seal.add_theme_stylebox_override("panel", _flat_box(Color("#8a3225"), Color("#ecb278"), 1))
+	parent.add_child(seal)
+	_label(seal, caption, Rect2(Vector2.ZERO, area.size), height, PAPER, true, true)
+	return seal
 
 func _flat_box(fill: Color, border: Color, width: int) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
@@ -1341,21 +1419,15 @@ func _boss_challenge_cover() -> void:
 
 func _boss_result_cover() -> void:
 	var won := model.state == Model.State.WON
-	var trial := boss.one_round
 	_paper_sheet(cover_copy, Rect2(134, 85, 692, 378))
 	_fold_corner(cover_copy, Vector2(822, 89), 23.0, FOLD)
 	var title := "终场谢幕" if won else "气力耗尽"
-	if trial:
-		title = "打中面具" if won else "被水袖扫中" if boss.outcome == CurtainBoss.Outcome.HURT else "错过破绽"
 	_label(cover_copy, title, Rect2(155, 129, 650, 70), 49, INK, true, true)
 	_rect(cover_copy, Rect2(197, 216, 566, 1), Color("#97513971"))
-	var button_y := 274 if trial else 315
-	if not trial:
-		var count := CurtainBoss.MAX_HEALTH - boss.health_remaining()
-		_label(cover_copy, "击中破绽  %d / 5" % count, Rect2(155, 230, 650, 47), 22, INK, true)
-	var replay := _menu_button(cover_copy, "再试一次" if trial else "重玩本关" if won else "重试本关",
-		Rect2(279, button_y, 192, 51), _retry_result)
-	var back := _menu_button(cover_copy, "返回选关", Rect2(489, button_y, 192, 51), _return_chapters)
+	var count := CurtainBoss.MAX_HEALTH - boss.health_remaining()
+	_label(cover_copy, "击中破绽  %d / 5" % count, Rect2(155, 230, 650, 47), 22, INK, true)
+	var replay := _menu_button(cover_copy, "重玩本关" if won else "重试本关", Rect2(279, 315, 192, 51), _retry_result)
+	var back := _menu_button(cover_copy, "返回选关", Rect2(489, 315, 192, 51), _return_chapters)
 	_link_menu_focus([replay, back])
 	_focus_menu_button.call_deferred(replay)
 
@@ -1739,7 +1811,7 @@ func _update_hud() -> void:
 		score_label.hide()
 	if fourth:
 		lamp_label.text = "气力  %d / 3" % boss.stamina
-		lamp_label.visible = not boss.one_round and boss.can_move()
+		lamp_label.visible = boss.can_move()
 		score_label.hide()
 	boss_health_bar.visible = _boss_health_visible()
 	if boss_health_bar.visible:
@@ -1906,7 +1978,7 @@ func _process(delta: float) -> void:
 				_escort_feedback(event.kind)
 			if not muted:
 				if event.kind == "echo":
-					echo_audio.play()
+					instrument_audio.play_bell_echo()
 				elif event.kind in ["lamp", "shield", "endless_hurt"] and model.time > last_lamp_audio + 0.10:
 					last_lamp_audio = model.time
 					lamp_audio.play()
@@ -1955,11 +2027,8 @@ func _process_boss(delta: float) -> void:
 		arena.boss_fraction = 0.0
 		_redraw_cover()
 	elif boss.phase == CurtainBoss.Phase.WON:
-		if not boss.one_round:
-			_begin_boss_finale()
-			return
-		model.state = Model.State.WON
-		_arena_state_changed()
+		_begin_boss_finale()
+		return
 	elif boss.phase == CurtainBoss.Phase.LOST:
 		model.state = Model.State.LOST
 		_arena_state_changed()
@@ -1984,6 +2053,9 @@ func _finish_boss_finale() -> void:
 
 func _play_boss_events() -> void:
 	var paper_sound := false
+	var snapped := false
+	var guarded := false
+	var opened := false
 	for event in boss.events:
 		if muted:
 			continue
@@ -1992,12 +2064,21 @@ func _play_boss_events() -> void:
 				boss_drum.play()
 			CurtainBoss.Cue.CLAPPER:
 				boss_clapper.play()
+			CurtainBoss.Cue.LAND:
+				boss_land.play()
+			CurtainBoss.Cue.SWEEP_LOCK:
+				boss_wipe.play()
 			CurtainBoss.Cue.SNAP:
+				snapped = true
 				boss_snap.volume_db = -2.0
 				boss_snap.pitch_scale = 0.78 if event.y == 1 else 1.0
 				boss_snap.play()
-			CurtainBoss.Cue.PAPER_BREAK, CurtainBoss.Cue.GRAZE:
+			CurtainBoss.Cue.PAPER_BREAK:
 				paper_sound = true
+			CurtainBoss.Cue.GRAZE:
+				guarded = true
+			CurtainBoss.Cue.OPENING:
+				opened = true
 			CurtainBoss.Cue.HURT:
 				lamp_audio.play()
 			CurtainBoss.Cue.CURTAIN:
@@ -2006,6 +2087,11 @@ func _play_boss_events() -> void:
 		boss_snap.volume_db = -13.0
 		boss_snap.pitch_scale = 1.41
 		boss_snap.play()
+	if not snapped:
+		if guarded:
+			boss_guard_audio.play()
+		elif opened:
+			boss_open_audio.play()
 	boss.events.clear()
 
 func _process_rehearsal(delta: float) -> void:
@@ -2037,9 +2123,10 @@ func _play_rehearsal_notes(delta: float) -> void:
 	arena.animate_rehearsal_notes(delta)
 	if not muted:
 		for note in rehearsal.notes:
-			var voice := rehearsal_audio[note.x]
-			voice.pitch_scale = pow(2.0, note.y / 12.0)
-			voice.play()
+			if note.x <= Rehearsal.Voice.BELLS:
+				instrument_audio.play_note(note.x, note.y)
+			else:
+				rehearsal_audio[note.x - Rehearsal.Voice.CLAPPER].play()
 	rehearsal.notes.clear()
 
 func _escort_feedback(kind: String) -> void:
@@ -2081,7 +2168,7 @@ func _attack(direction: Vector2) -> void:
 	arena.attack_pose = shot
 	arena.queue_redraw()
 	if not muted:
-		action_audio[shot.instrument].play()
+		instrument_audio.play_action(shot.instrument, shot.on_beat, shot.ensemble)
 	feedback = "合奏！" if shot.ensemble else "踩准" if shot.on_beat else ""
 	feedback_end = model.time + 0.57
 
@@ -2152,7 +2239,7 @@ func _input(event: InputEvent) -> void:
 
 func _chapter_navigation(key: int) -> bool:
 	if key in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN]:
-		var offset := -1 if key == KEY_LEFT else 1 if key == KEY_RIGHT else 2
+		var offset := -1 if key in [KEY_LEFT, KEY_UP] else 1
 		_pick_chapter(posmod(_chapter_pick + offset, _chapter_cards.size()))
 		_chapter_cards[_chapter_pick].grab_focus()
 		return true

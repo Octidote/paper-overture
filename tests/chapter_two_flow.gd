@@ -74,7 +74,7 @@ func _run() -> void:
 	_process_ticks(15)
 	_check(stage.paused and stage.model.phase == phase, "Focus loss freezes the escort")
 	_click_button("继续")
-	await _play(true, "checkpoint-")
+	await _play(true, "checkpoint-", true)
 	_check(stage.model.state == Model.State.WON, "Bridge retry continues all the way into the town")
 	await _frame("checkpoint-victory")
 	_click_button("下一关")
@@ -257,7 +257,7 @@ func _traveler_frames() -> void:
 	await _frame("ward")
 
 func _escort_model() -> Model:
-	var game := Model.new()
+	var game := Model.new(true)
 	game.start_escort(false)
 	game.begin(false)
 	game.escort._next = Escort.ENCOUNTERS.size()
@@ -287,15 +287,39 @@ func _mechanics() -> void:
 
 	var ward := _escort_model()
 	ward.equipped = 2
-	ward.position = ward.escort.traveler - Vector2(36, 0)
+	ward.position = ward.escort.traveler - Vector2(165, 0)
 	ward.cast(Vector2.RIGHT)
 	_model_ticks(ward, 7)
-	_check(ward.escort.shield_until > ward.time, "An on-beat bell ring creates a ward")
+	_check(ward.escort.shield_until < ward.time, "Playing the bell does not guard before its wave arrives")
+	for index in range(24):
+		if ward.escort.shield_until > ward.time:
+			break
+		_model_ticks(ward, 1)
+	_check(is_equal_approx(ward.escort.shield_until - ward.time, 1.5 * Model.BEAT),
+		"Ward expires one and a half beats after wave contact")
+	_model_ticks(ward, ceili(Model.BEAT / Model.STEP) + 1)
+	_check(ward.escort.shield_until > ward.time, "The guard still covers after one beat")
 	ward.escort._hurt(ward)
 	_check(ward.escort.charms == 3 and ward.escort.shields_used == 1 and ward.escort.shield_until < ward.time, "The ward absorbs exactly one attack")
 	ward.escort._hurt(ward)
 	ward.escort._hurt(ward)
 	_check(ward.escort.charms == 2, "Post-impact protection prevents immediate double loss")
+
+	var expired := _escort_model()
+	expired.equipped = 2
+	expired.position = expired.escort.traveler
+	var ordinary := expired.cast(Vector2.RIGHT, 0.20)
+	_model_ticks(expired, 25)
+	_check(ordinary != null and not ordinary.on_beat and expired.escort.shield_until < expired.time,
+		"An off-beat bell cast does not guard the traveler")
+	_model_ticks(expired, 2 * ceili(Model.BEAT / Model.STEP) - 25 + 5)
+	expired.position = expired.escort.traveler
+	expired.cast(Vector2.RIGHT)
+	_model_ticks(expired, 1)
+	_check(expired.escort.shield_until > expired.time, "The later on-beat cast applies a fresh ward")
+	_model_ticks(expired, ceili(1.5 * Model.BEAT / Model.STEP) + 1)
+	expired.escort._hurt(expired)
+	_check(expired.escort.charms == 2 and expired.escort.shields_used == 0, "An expired ward no longer absorbs an attack")
 
 func _check_lantern_and_shield() -> void:
 	var game := _escort_model()
@@ -404,10 +428,11 @@ func _check_gate_escape() -> void:
 	_check(game.state == Model.State.WON and escort.threats.has(pursuer.unit.id),
 		"Entering the gate wins with an active pursuer still behind")
 
-func _play(defensive: bool, capture_prefix := "") -> void:
+func _play(defensive: bool, capture_prefix := "", mixed := false) -> void:
 	var game := stage.model
 	var escort := game.escort
-	var used_bells := false
+	var used: Array[int] = []
+	var guarded := false
 	var rush_frame := false
 	var mix_frame := false
 	var gate_frame := false
@@ -417,7 +442,7 @@ func _play(defensive: bool, capture_prefix := "") -> void:
 	for index in range(14000):
 		if game.state in [Model.State.WON, Model.State.LOST]:
 			break
-		var intent := _decide(escort, defensive)
+		var intent := _decide(escort, defensive, mixed)
 		var point: Vector2 = intent.point
 		var destination: Vector2 = intent.destination
 		var instrument: int = intent.instrument
@@ -431,8 +456,8 @@ func _play(defensive: bool, capture_prefix := "") -> void:
 			if in_reach and beat_ok and game.time >= game.ready_at[instrument] and game.time >= game.last_fire + 0.222:
 				var before := game.notes
 				_shoot(point)
-				if game.notes > before and instrument == 2:
-					used_bells = true
+				if game.notes > before and instrument not in used:
+					used.append(instrument)
 		if capture and not rush_frame and escort.active_badger != null and Escort._on_bridge(escort.traveler.x):
 			rush_frame = true
 			var warning := escort.active_badger
@@ -457,12 +482,15 @@ func _play(defensive: bool, capture_prefix := "") -> void:
 			doorway_frame = true
 			await _frame(capture_prefix + "doorway")
 		_process_ticks(1)
+		guarded = guarded or escort.shield_until > game.time
 		if index % 300 == 0:
 			await process_frame
 	_check(game.state == Model.State.WON and escort.traveler.x == Escort.GATE, "The escort reaches the town")
 	_check(escort._next == Escort.ENCOUNTERS.size(), "All scheduled threats have appeared by the gate")
-	_check(not defensive or used_bells, "The close escort route uses the bells")
-	print("ESCORT ", "close guard" if defensive else "forward pipa", ": ",
+	_check(not defensive or 2 in used, "The close escort route uses the bells")
+	_check(not mixed or (used.size() == 3 and escort.interrupted > 0 and guarded),
+		"The checkpoint route uses all three tools, stops a charge and guards the traveler")
+	print("ESCORT ", "mixed from bridge" if mixed else "close guard" if defensive else "forward pipa", ": ",
 		snappedf(game.phase - Model.PREP, 0.1), " seconds, ", escort.charms, " charms, ", escort.interrupted, " interrupted, ", escort.threats.size(), " remaining")
 
 func _check_gate_collision() -> void:
@@ -502,7 +530,7 @@ func _check_town_projection() -> void:
 		_check(projected.distance_to(town._foreground_camera.unproject_position(Vector3(ground.x, 0, ground.y))) < 0.5,
 			"The foreground gate mask uses the same camera projection")
 
-func _decide(escort: Escort, defensive: bool) -> Dictionary:
+func _decide(escort: Escort, defensive: bool, mixed: bool) -> Dictionary:
 	var traveler := escort.traveler
 	var desired := traveler + (Vector2(-24, 26) if defensive else Vector2(92, 14))
 	var target := Vector2.ZERO
@@ -515,11 +543,17 @@ func _decide(escort: Escort, defensive: bool) -> Dictionary:
 		var priority := at.distance_to(traveler) - (75.0 if threat == escort.active_badger else 0.0)
 		if at.x < traveler.x - 185.0 or priority > score:
 			continue
-		if defensive and at.distance_to(traveler) > 148.0 and threat != escort.active_badger:
+		if defensive and not mixed and at.distance_to(traveler) > 148.0 and threat != escort.active_badger:
 			continue
 		target = at
 		score = priority
-		if defensive:
+		if mixed and threat.kind == Escort.Kind.BADGER:
+			instrument = 1 if threat == escort.active_badger else -1
+		elif mixed and at.distance_to(traveler) > 137.0:
+			instrument = 0
+			if threat.shield_intact:
+				desired = at + threat.facing.orthogonal() * 86.0 * -threat.flank
+		elif defensive:
 			instrument = 2 if at.distance_to(desired) <= 129.0 or threat != escort.active_badger else 1
 		elif threat.kind == Escort.Kind.BADGER:
 			instrument = 1

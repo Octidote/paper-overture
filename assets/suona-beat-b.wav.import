@@ -2,13 +2,13 @@
 
 importer="wav"
 type="AudioStreamWAV"
-uid="uid://cucwreuj8vc2y"
-path="res://.godot/imported/ensemble.wav-55d85072e3b1b84d5bf93d7b20d00073.sample"
+uid="uid://iq6um1b5t3r1"
+path="res://.godot/imported/suona-beat-b.wav-f63073999c2eece36ead7e6c8d1cfad0.sample"
 
 [deps]
 
-source_file="res://assets/ensemble.wav"
-dest_files=["res://.godot/imported/ensemble.wav-55d85072e3b1b84d5bf93d7b20d00073.sample"]
+source_file="res://assets/suona-beat-b.wav"
+dest_files=["res://.godot/imported/suona-beat-b.wav-f63073999c2eece36ead7e6c8d1cfad0.sample"]
 
 [params]
 

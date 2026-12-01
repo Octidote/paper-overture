@@ -27,8 +27,18 @@ const FLOOR_WIDTH_SCALE := 0.88
 const SIDE_BORDER := 60.0
 const PUPPET_SCALE := 1.04
 const MASK_SIZE := Vector2(39, 49) * PUPPET_SCALE
+const MASK_EDGE := [Vector2(0.49, 0.060), Vector2(0.66, 0.082), Vector2(0.783, 0.173),
+	Vector2(0.838, 0.31), Vector2(0.814, 0.47), Vector2(0.715, 0.67),
+	Vector2(0.610, 0.798), Vector2(0.495, 0.89), Vector2(0.381, 0.798),
+	Vector2(0.277, 0.66), Vector2(0.185, 0.49), Vector2(0.133, 0.35),
+	Vector2(0.156, 0.225), Vector2(0.258, 0.127), Vector2(0.378, 0.074)]
 const MASK_LANDING := Vector2(WAIST.x + 154, 235)
-const ROBE_REGION := Rect2(0, 135, 618, 365)
+const ROBE_REGION := Rect2(0, 135, 618, 405)
+const SKIRT_REGION := Rect2(0, 496, 620, 681)
+const BOOTS := [Rect2(135, 1171, 136, 51), Rect2(360, 1171, 119, 63)]
+const BOOT_PIVOTS := [Vector2(204, 1214), Vector2(418, 1230)]
+const FLOOR_SCALE := 0.82
+const ANKLE_DROP := (1214.0 - 433.0) * 0.220 * PUPPET_SCALE
 const ROBE_PIVOT := Vector2(274, 433)
 const HEAD_REGION := Rect2(656, 4, 469, 497)
 const HEAD_PIVOT := Vector2(864, 348)
@@ -63,6 +73,14 @@ var hands: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO]
 var cloth_angles: Array[float] = [0.0, 0.0]
 var face := Vector2.ZERO
 var bow := 0.0
+var size_scale := 1.0
+var stage_presence := 0.0
+var ground_feet := Vector2.ZERO
+var lifted_feet := Vector2.ZERO
+var step_axis := Vector2.RIGHT
+var step_cycle := 0.0
+var step_amount := 0.0
+var skirt := Transform2D.IDENTITY
 var player_clearance := Vector2.ZERO
 var stage_vertices := PackedVector2Array()
 var stage_uv := PackedVector2Array()
@@ -138,32 +156,69 @@ func paint(run: Run, fraction: float) -> void:
 		] and index % 3 == 0
 		var cord := 28.0 if index >= 2 and index <= 5 else 42.0
 		_lantern(at, 1.0, lit, run.time, cord)
-	var fade := 1.0
-	if run.phase == Run.Phase.CODA:
-		fade = 1.0 - smoothstep(0.0, Run.DEFEAT_TIME, run.age)
-	elif run.phase == Run.Phase.WON:
-		fade = 0.0
 
 	var sample := run.time + fraction
 	var attack_age := sample - run.attack_at
 	bow = _bow_amount(run, sample)
 	_pose(run, sample, attack_age)
-	if run.fighting() and run.outcome == Run.Outcome.PENDING:
+	if stage_presence > 0.0:
+		_draw_foot_shadow(run, sample)
+	if run.fighting():
 		if run.attack == Run.Attack.SWEEP:
 			_sweep_forecast(run, attack_age)
 		elif run.action == Run.Action.WINDUP and attack_age >= Run.PAPER_LOCK:
 			_paper_forecast(run, attack_age)
-	if fade > 0.0:
-		_sleeves(run, fade)
-		var brace := 1 - run.active_side if run.phase == Run.Phase.SLEEVES else 1
-		_body(fade, bow * 117.0, bow, brace)
 	_companions(run)
 
-func foreground(run: Run) -> void:
-	var fade := 1.0 - smoothstep(0.0, Run.DEFEAT_TIME, run.age) if run.phase == Run.Phase.CODA else 1.0
-	if run.phase == Run.Phase.WON:
+func draw_boss(run: Run) -> void:
+	var fade := 1.0
+	if run.phase == Run.Phase.CODA:
+		fade = 1.0 - smoothstep(0.0, Run.DEFEAT_TIME, run.age)
+	elif run.phase == Run.Phase.WON:
 		fade = 0.0
+	if fade > 0.0:
+		if stage_presence > 0.0:
+			_draw_boots(fade * stage_presence)
+			_piece(SKIRT_REGION, ROBE_PIVOT, ROBE_SCALE, skirt, fade * stage_presence)
+		_sleeves(run, fade)
+		_body(fade)
 	_face(run, fade)
+
+func in_front_of(player: Vector2) -> bool:
+	return stage_presence > 0.50 and ground_feet.y > view.to_screen(player).y
+
+func aim_anchor(run: Run, stamp: float) -> Vector2:
+	bow = _bow_amount(run, stamp)
+	_pose(run, stamp, stamp - run.attack_at)
+	return hands[run.active_side] if run.phase == Run.Phase.SLEEVES else face
+
+func _draw_foot_shadow(run: Run, sample: float) -> void:
+	var lift := ground_feet.distance_to(lifted_feet)
+	canvas.draw_set_transform(ground_feet, 0.0, Vector2(1.0, 0.31))
+	canvas.draw_circle(Vector2.ZERO, lerpf(42.0, 36.0, clampf(lift / 30.0, 0.0, 1.0)),
+		Color(0.04, 0.08, 0.07, stage_presence * 0.74), true, -1.0, true)
+	canvas.draw_set_transform(Vector2.ZERO)
+	var landing := sample - run.landed_at
+	if landing >= 0.0 and landing < 0.20:
+		var progress := landing / 0.20
+		for index in [-2, -1, 1, 2]:
+			var at := ground_feet + Vector2(index * (6 + 9.0 * progress), -abs(index) * (1 + 5.0 * progress))
+			canvas.draw_colored_polygon(PackedVector2Array([at - Vector2(5, 0), at + Vector2(0, -2),
+				at + Vector2(6, 0), at + Vector2(1, 2)]), Color(0.77, 0.59, 0.34, (1.0 - progress) * 0.64))
+
+func _draw_boots(fade: float) -> void:
+	for index in range(2):
+		var side := -1.0 if index == 0 else 1.0
+		var cycle := fposmod(step_cycle + float(index) * 0.5, 1.0)
+		var swing := inverse_lerp(0.56, 1.0, cycle) if cycle > 0.56 else 0.0
+		var stride := lerpf(12.0, -12.0, cycle / 0.56) if cycle <= 0.56 else lerpf(-12.0, 12.0, swing)
+		var stride_offset := step_axis * stride * step_amount
+		var height := sin(swing * PI) * 7.0 * step_amount
+		var at := lifted_feet + Vector2(side * 22.0 * size_scale, float(index) * 2.0) + stride_offset - Vector2(0, height)
+		_piece(BOOTS[index], BOOT_PIVOTS[index], ROBE_SCALE, Transform2D(side * 0.09,
+			Vector2.ONE * size_scale, 0.0, at), fade)
+
+func foreground(run: Run) -> void:
 	if run.fighting() and run.attack == Run.Attack.PAPER:
 		if run.action == Run.Action.WINDUP:
 			var set := smoothstep(0.04, 0.24, run.time - run.attack_at)
@@ -177,15 +232,42 @@ func foreground(run: Run) -> void:
 			_paper_cut(at, heading.angle(), (run.time - paper.launch) * 15.0 + paper.lane * 0.78, 1.0)
 	for burst in run.bursts:
 		_shards(view.to_screen(burst.at), clampf((run.time - burst.stamp) / Run.SHARD_TIME, 0.0, 1.0), Color("#e87351"), 5)
+	if run.fighting() and run.time - run.guard_at < Run.GUARD_FEEDBACK_TIME:
+		_guard_contact(run)
 	var impact := run.time - run.last_impact
 	if impact < 0.38:
 		var tone := GOLD if run.on_beat_hit else (WHITE if run.impact_was_mask else RED_EDGE)
-		_shards(view.to_screen(run.impact_point), impact / 0.38, tone)
+		var contact := view.to_screen(run.impact_point)
+		var target := face if run.impact_was_mask else hands[run.active_side]
+		var gleam := 1.0 - smoothstep(0.04, 0.23, impact)
+		if gleam > 0.0:
+			var middle := contact.lerp(target, 0.56) + Vector2(-13, -6)
+			var ridge := PackedVector2Array([contact, middle, target, middle + Vector2(15, 4)])
+			canvas.draw_colored_polygon(ridge, Color(tone, gleam * 0.35))
+			canvas.draw_polyline(PackedVector2Array([contact, middle, target]), Color(tone, gleam * 0.79), 2.0, true)
+		_shards(target, impact / 0.38, tone, 6 if run.impact_was_mask else 8)
+		if not run.impact_was_mask:
+			var flight := Vector2(-21 if run.active_side == 0 else 21, -15) * smoothstep(0.0, 0.28, impact)
+			_cuff_shape(target + flight, Color(tone, gleam), Color(Color("#653424"), gleam * 0.75))
 	var hurt := 1.0 - smoothstep(0.0, 0.33, run.time - run.last_hurt)
 	if hurt > 0.0:
 		_shards(view.to_screen(run.position) - Vector2(0, 7), 1.0 - hurt, Color("#ee9770"))
 	if run.phase == Run.Phase.REVEAL:
 		curtains(canvas, smoothstep(0.10, Run.INTRO_TIME, run.age))
+
+func _guard_contact(run: Run) -> void:
+	var progress := clampf((run.time - run.guard_at) / Run.GUARD_FEEDBACK_TIME, 0.0, 1.0)
+	var side := -1.0 if run.guard_side == 0 else 1.0
+	var at := hands[run.guard_side] + SleeveArt.hem_offset(side, cloth_angles[run.guard_side]) * size_scale * 0.30
+	var ink := Color("#dbaf85")
+	var sway := smoothstep(0.0, 1.0, progress)
+	var edge := PackedVector2Array([at + Vector2(-17, 5) * (1.0 + sway),
+		at + Vector2(-6, -3), at + Vector2(5, -4), at + Vector2(20, 2) * (1.0 + sway)])
+	canvas.draw_polyline(edge, Color(ink, (1.0 - progress) * 0.85), 2.0, true)
+	for direction in [-1.0, 1.0]:
+		var chip := at + Vector2(direction * (12.0 + sway * 28.0), 3.0 - sin(sway * PI) * 7.0)
+		canvas.draw_colored_polygon(PackedVector2Array([chip + Vector2(-5, 0), chip + Vector2(2, -3),
+			chip + Vector2(6, 1), chip + Vector2(-1, 3)]), Color(ink, 1.0 - progress))
 
 static func curtains(target: Node2D, opening: float, opacity := 1.0) -> void:
 	var half := SIZE.x * 0.5
@@ -203,7 +285,7 @@ static func curtains(target: Node2D, opening: float, opacity := 1.0) -> void:
 
 
 func _bow_amount(run: Run, sample: float) -> float:
-	if not run.fighting() or run.outcome == Run.Outcome.HURT:
+	if not run.fighting():
 		return 0.0
 	match run.action:
 		Run.Action.RECOVER:
@@ -211,86 +293,98 @@ func _bow_amount(run: Run, sample: float) -> float:
 		Run.Action.OPEN:
 			return 1.0
 		Run.Action.STAGGER:
-			var extra := Model.BEAT if run.on_beat_hit and not run.one_round else 0.0
+			var extra := Model.BEAT if run.on_beat_hit else 0.0
 			return 1.0 - smoothstep(0.16, 0.39 + extra, sample - run.last_impact)
 	return 0.0
 
+
 func _pose(run: Run, sample: float, attack_age: float) -> void:
 	player_clearance = view.to_screen(run.position) - Vector2(0, 19)
-	var cloth_turn := 0.15
+	var entering := run.fighting() and run.action == Run.Action.ENTER
+	var entry := clampf((sample - run.action_at) / Run.ENTRY_TIME, 0.0, 1.0) if entering else 1.0
+	var onstage := run.landed_at < INF or entering
+	stage_presence = smoothstep(0.16, 0.54, entry) if onstage else 0.0
+	var crossing := sin(entry * PI) if entering else 0.0
+	size_scale = lerpf(1.0, FLOOR_SCALE, smoothstep(0.0, 0.45, entry)) - crossing * 0.058 if onstage else 1.0
+	var foot := Run.ENTRY_FROM.lerp(Run.LANDING, smoothstep(0.0, 1.0, entry)) if entering else run.foot_at(sample)
+	ground_feet = view.to_screen(foot)
+	lifted_feet = ground_feet - Vector2(0, crossing * 13.0)
+	var motion := run.boss_motion if not entering else Vector2.DOWN
+	step_amount = clampf(motion.length(), 0.0, 1.0)
+	if entering:
+		step_amount *= 1.0 - smoothstep(0.72, 1.0, entry)
+	step_axis = ground_feet.direction_to(view.to_screen(foot + motion.normalized() * 20.0))
+	if step_axis == Vector2.ZERO:
+		step_axis = Vector2.RIGHT
+	step_cycle = run.boss_stride / 48.0 if not entering else entry
+	var sway := sin(step_cycle * TAU) * step_amount
+	var stage_root := lifted_feet - Vector2(0, ANKLE_DROP * size_scale)
+	var center := WAIST.lerp(stage_root, smoothstep(0.0, 0.62, entry)) if onstage else WAIST
+	var stance := smoothstep(0.0, 0.6, entry) if entering else 1.0
+	skirt = Transform2D(0.04 * sway, Vector2.ONE * size_scale, 0.0, center + Vector2(sway * 2.8, 0))
+
 	var load := 0.0
-	var tilt := sin(sample * 2.8) * 0.026
-	var center := WAIST
+	var tilt := sin(sample * 2.8) * 0.026 + sway * 0.022
 	var reaching := -1
-	var wrist := Vector2.ZERO
-	if run.fighting():
+	var target := Vector2.ZERO
+	var look := clampf(view.to_screen(run.position).x - ground_feet.x, -165.0, 165.0) / 165.0
+	if run.fighting() and run.action in [Run.Action.WINDUP, Run.Action.STRIKE, Run.Action.CHANGE, Run.Action.RECOVER]:
 		if run.attack == Run.Attack.SWEEP:
 			var turn := smoothstep(Run.SWEEP_WINDUP, Run.SWEEP_END, attack_age)
-			load = smoothstep(0.12, Run.SWEEP_WINDUP - 0.03, attack_age)
+			load = smoothstep(0.06, Run.SWEEP_LOCK, attack_age)
 			load *= 1.0 - smoothstep(Run.SWEEP_END, Run.SWEEP_END + Run.RECOVER_TIME, attack_age)
-			cloth_turn = lerpf(0.33, 0.94, turn)
-			tilt += lerpf(0.12, -0.29, turn) * load
-			center += Vector2(lerpf(-6.0, 17.0, turn), 3.0) * load
+			tilt += lerpf(0.22, -0.26, turn) * load * -run.sweep_order + run.sweep_direction.x * load * 0.11
+			center += Vector2(run.sweep_direction.x * 13.0, 46.0) * load
 			reaching = 0
-			wrist = view.to_screen(Run.sleeve_point(attack_age)) - Vector2(0, 8) - SleeveArt.hem_offset(-1.0, cloth_turn)
+			target = view.to_screen(run.sleeve_point(attack_age)) - Vector2(0, 8)
 		else:
-			load = smoothstep(0.12, Run.PAPER_WINDUP - 0.01, attack_age)
-			load *= 1.0 - smoothstep(Run.PAPER_WINDUP + 0.02, Run.PAPER_WINDUP + 0.30, attack_age)
-			tilt += (0.20 + run.paper_aim.x * 0.17) * load
-			center += Vector2(4.0 + run.paper_aim.x * 16.0, 9.0) * load
-			cloth_turn = 0.23 - run.paper_aim.x * 0.28
+			load = smoothstep(0.10, Run.PAPER_WINDUP - 0.02, attack_age)
+			load *= 1.0 - smoothstep(Run.PAPER_WINDUP + 0.02, Run.PAPER_WINDUP + 0.29, attack_age)
+			tilt += (0.06 + run.paper_aim.x * 0.22) * load
+			center += Vector2(run.paper_aim.x * 10.0, 25.0) * load
 			reaching = 1
-			wrist = view.to_screen(Run.PAPER_ORIGIN)
-	const BOW_TILT := -0.16
-	const BOW_FACE := 0.09
-	const BOW_SCALE := Vector2(1.0, 0.70)
+			target = view.to_screen(run.paper_origin)
 	var since_impact := sample - run.last_impact
 	var recoil := sin(PI * smoothstep(0.0, 0.35, since_impact)) * (21.0 if run.on_beat_hit else 11.0)
-	if run.on_beat_hit and not run.one_round:
+	if run.on_beat_hit:
 		recoil += 6.0 * sin(PI * smoothstep(0.27, 0.37 + Model.BEAT, since_impact))
-	var resting_root := view.to_screen(Run.MASK_POINT) - (NECK * BOW_SCALE).rotated(BOW_TILT) - FACE_OFFSET.rotated(BOW_FACE)
-	center = center.lerp(resting_root, bow) - Vector2(0, recoil)
-	tilt = lerpf(tilt, BOW_TILT, bow)
-	puppet = Transform2D(tilt, Vector2.ONE.lerp(BOW_SCALE, bow), 0.0, center)
+	var tuck := (1.0 - stance) * 0.22
+	center += Vector2(look * bow * 8.0, bow * 9.0 - recoil)
+	tilt -= bow * look * 0.12
+	puppet = Transform2D(tilt, Vector2(size_scale, size_scale * (1.0 - 0.07 * bow - 0.10 * load)), 0.0, center)
+
 	var weight := load * (1.0 - bow)
-	if reaching >= 0 and weight > 0.0:
-		var shoulder := _shoulder(reaching)
-		var offset := _arm_offset(reaching)
-		var angle := shoulder.direction_to(wrist).angle() - offset.angle()
-		puppet.origin += (wrist - (shoulder + offset.rotated(angle))) * weight
-	var brace := 1 - run.active_side if run.phase == Run.Phase.SLEEVES else 1
+	var sleeves_open := smoothstep(0.45, 0.94, bow)
 	for index in range(2):
-		var shoulder := _shoulder(index)
-		var offset := _arm_offset(index)
-		var angle := tilt * 0.66
-		var foreshortening := 1.0
-		cloth_angles[index] = 0.16
-		if index == reaching:
-			var needed := shoulder.direction_to(wrist).angle() - offset.angle()
-			angle = lerp_angle(angle, needed, weight)
-			cloth_angles[index] = lerpf(cloth_angles[index], cloth_turn, weight)
-		if index == brace and bow > 0.0:
-			var rail := Vector2(704 if brace == 1 else 546, RAIL_TOP + STAGE_DROP - 1)
-			angle = lerp_angle(angle, shoulder.direction_to(rail).angle() - offset.angle(), bow)
-			foreshortening = lerpf(1.0, shoulder.distance_to(rail) / offset.length(), bow)
-			cloth_angles[index] = lerpf(cloth_angles[index], 0.54, bow)
-		elif bow > 0.0:
-			var loose := (shoulder + offset.rotated(0.61 if index == 0 else -0.16))
-			var cuff := view.to_screen(run.weak_point()) if run.phase == Run.Phase.SLEEVES else loose
-			angle = lerp_angle(angle, shoulder.direction_to(cuff).angle() - offset.angle(), bow)
-			foreshortening = lerpf(1.0, shoulder.distance_to(cuff) / offset.length(), bow)
-			cloth_angles[index] = lerpf(cloth_angles[index], -0.32, bow)
+		var side := -1.0 if index == 0 else 1.0
+		var shoulder: Vector2 = puppet * ((SHOULDERS[index] - ROBE_PIVOT) * ROBE_SCALE)
+		var offset: Vector2 = (CUFFS[index] - ARM_PIVOTS[index]) * ARM_SCALE
 		var axis := offset.angle()
-		arms[index] = Transform2D(angle + axis, Vector2(foreshortening, 1.0), 0.0, shoulder) * Transform2D(-axis, Vector2.ZERO)
+		var angle := tilt * 0.7 + (0.16 * bow + tuck) * -side
+		angle += side * sleeves_open * (0.29 if run.phase == Run.Phase.MASK else 0.17)
+		if index == run.guard_side:
+			angle -= side * 0.20 * sin(PI * clampf((sample - run.guard_at) / Run.GUARD_FEEDBACK_TIME, 0.0, 1.0))
+		var stretch := 1.0
+		cloth_angles[index] = lerpf(0.27 + 0.075 * sway, -0.03 if index == run.active_side else 0.50, bow)
+		cloth_angles[index] -= sleeves_open * (0.36 if run.phase == Run.Phase.MASK else 0.27)
+		if index == reaching and weight > 0.0:
+			var wrist := target
+			if run.attack == Run.Attack.SWEEP:
+				var reach_axis := shoulder.direction_to(target)
+				var mirrored := Vector2(reach_axis.x * side, reach_axis.y)
+				var cloth_turn := mirrored.angle() - SleeveArt.hem_offset(1.0, 0.0).angle()
+				cloth_angles[index] = lerp_angle(cloth_angles[index], cloth_turn, weight)
+				wrist -= SleeveArt.hem_offset(side, cloth_angles[index]) * size_scale
+			var at_rest := shoulder + offset.rotated(angle) * size_scale
+			var blended := at_rest.lerp(wrist, weight)
+			angle = shoulder.direction_to(blended).angle() - axis
+			stretch = shoulder.distance_to(blended) / (offset.length() * size_scale)
+		arms[index] = Transform2D(angle + axis, Vector2(stretch, 1.0) * size_scale, 0.0, shoulder) * Transform2D(-axis, Vector2.ZERO)
 		hands[index] = arms[index] * offset
-	head = Transform2D(lerpf(tilt * 0.56 + run.paper_aim.x * 0.13 * load, BOW_FACE, bow) - recoil * 0.011, puppet * NECK)
+	head = Transform2D(tilt * 0.58 + look * (0.14 + 0.13 * load) + 0.09 * bow - recoil * 0.011,
+		Vector2.ONE * size_scale, 0.0, puppet * NECK)
 	face = head * FACE_OFFSET
 
-func _shoulder(index: int) -> Vector2:
-	return puppet * ((SHOULDERS[index] - ROBE_PIVOT) * ROBE_SCALE)
-
-func _arm_offset(index: int) -> Vector2:
-	return (CUFFS[index] - ARM_PIVOTS[index]) * ARM_SCALE
 
 func _sweep_forecast(run: Run, attack_age: float) -> void:
 	if run.action not in [Run.Action.WINDUP, Run.Action.STRIKE, Run.Action.RECOVER, Run.Action.CHANGE]:
@@ -299,30 +393,38 @@ func _sweep_forecast(run: Run, attack_age: float) -> void:
 	if fade <= 0.0:
 		return
 	var hazard := PackedVector2Array()
-	for index in range(11):
-		var angle := PI * (0.5 + index / 10.0)
-		hazard.append(Run.SWEEP_START + Vector2.from_angle(angle) * Run.SLEEVE_RADIUS)
-	for index in range(11):
-		var angle := PI * (-0.5 + index / 10.0)
-		hazard.append(Run.SWEEP_FINISH + Vector2.from_angle(angle) * Run.SLEEVE_RADIUS)
+	for index in range(19):
+		var point := run.sweep_at(index / 18.0)
+		hazard.append(point + run.sweep_origin.direction_to(point) * Run.SLEEVE_RADIUS)
+	var end := run.sweep_at(1.0)
+	var end_normal := run.sweep_origin.direction_to(end)
+	for index in range(1, 11):
+		hazard.append(end + end_normal.rotated(run.sweep_order * PI * index / 10.0) * Run.SLEEVE_RADIUS)
+	for index in range(17, -1, -1):
+		var point := run.sweep_at(index / 18.0)
+		hazard.append(point - run.sweep_origin.direction_to(point) * Run.SLEEVE_RADIUS)
+	var start := run.sweep_at(0.0)
+	var start_normal := run.sweep_origin.direction_to(start)
+	for index in range(1, 10):
+		hazard.append(start + start_normal.rotated(run.sweep_order * PI * (1.0 + index / 10.0)) * Run.SLEEVE_RADIUS)
 	var area := _floor_points(hazard)
-	var opacity := smoothstep(0.0, 0.22, attack_age) * fade
-	canvas.draw_colored_polygon(area, Color(INK_RED, opacity * 0.27))
+	var alpha := fade * smoothstep(0.0, 0.21, attack_age)
+	canvas.draw_colored_polygon(area, Color(INK_RED, alpha * (0.30 if run.sweep_locked else 0.14)))
 	area.append(area[0])
-	canvas.draw_polyline(area, Color(RED_EDGE, opacity * 0.64), 2.1, true)
+	canvas.draw_polyline(area, Color(RED_EDGE, alpha * (0.80 if run.sweep_locked else 0.41)), 2.1, true)
 	if attack_age >= Run.SWEEP_WINDUP and attack_age <= Run.SWEEP_END:
-		var spot := Run.sleeve_point(attack_age)
+		var spot := run.sleeve_point(attack_age)
 		var contact := PackedVector2Array()
 		for index in range(24):
 			contact.append(spot + Vector2.from_angle(TAU * index / 24.0) * Run.SLEEVE_RADIUS)
-		canvas.draw_colored_polygon(_floor_points(contact), Color(INK_RED, 0.64))
+		canvas.draw_colored_polygon(_floor_points(contact), Color(INK_RED, 0.60))
 
 func _paper_forecast(run: Run, attack_age: float) -> void:
 	var opacity := smoothstep(Run.PAPER_LOCK, Run.PAPER_LOCK + 0.08, attack_age)
 	for lane in range(-1, 2):
 		var direction := run.paper_direction(lane)
-		var origin := Run.PAPER_ORIGIN
-		var length := minf(196.0, Run.paper_distance(direction))
+		var origin := run.paper_origin
+		var length := minf(196.0, run.paper_distance(direction))
 		for segment in range(3):
 			var from := 12.0 + 60.0 * segment
 			if from >= length:
@@ -346,43 +448,23 @@ func _paper_cut(at: Vector2, angle: float, spin: float, opacity: float) -> void:
 	canvas.draw_set_transform(Vector2.ZERO)
 
 
-func _body(fade: float, overhang: float, brace: float, brace_side: int) -> void:
-	_arm_piece(0, fade, brace if brace_side == 0 else 0.0)
-	_draw_robe(fade, overhang)
-	_arm_piece(1, fade, brace if brace_side == 1 else 0.0)
-	if brace > 0.50:
-		_plant_hand(hands[brace_side], smoothstep(0.50, 1.0, brace) * fade, brace_side)
+
+func _body(fade: float) -> void:
+	_piece(ARM_REGIONS[0], ARM_PIVOTS[0], ARM_SCALE, arms[0], fade)
+	_draw_robe(fade)
+	_piece(ARM_REGIONS[1], ARM_PIVOTS[1], ARM_SCALE, arms[1], fade)
 	_piece(HEAD_REGION, HEAD_PIVOT, HEAD_SCALE, head, fade)
 
-func _arm_piece(side: int, fade: float, brace: float) -> void:
-	var source: Rect2 = ARM_REGIONS[side]
-	if brace > 0.0:
-		if side == 0:
-			var right := source.end.x
-			source.position.x = lerpf(source.position.x, 747.0, brace)
-			source.size.x = right - source.position.x
-		else:
-			source.size.x = lerpf(source.size.x, 443.0, brace)
-	_piece(source, ARM_PIVOTS[side], ARM_SCALE, arms[side], fade)
-
-func _plant_hand(wrist: Vector2, opacity: float, side: int) -> void:
-	var sign_x := 1.0 if side == 1 else -1.0
-	canvas.draw_set_transform(wrist, 0.0, Vector2(sign_x, 1.0))
-	var palm := PackedVector2Array([Vector2(-4, -1), Vector2(14, -3), Vector2(21, 1),
-		Vector2(23, 14), Vector2(19, 15), Vector2(14, 9), Vector2(14, 16),
-		Vector2(10, 17), Vector2(7, 9), Vector2(6, 14), Vector2(2, 13), Vector2(-1, 6)])
-	canvas.draw_line(Vector2(-5, 12), Vector2(24, 13), Color(0.20, 0.08, 0.03, opacity * 0.64), 4.3, true)
-	canvas.draw_colored_polygon(palm, Color(Color("#edc895"), opacity))
-	canvas.draw_line(Vector2(9, 2), Vector2(13, 7), Color(Color("#956248"), opacity * 0.66), 1.0, true)
-	canvas.draw_set_transform(Vector2.ZERO)
-
-func _draw_robe(fade: float, overhang: float) -> void:
+func _draw_robe(fade: float) -> void:
+	if stage_presence >= 0.99:
+		_piece(ROBE_REGION, ROBE_PIVOT, ROBE_SCALE, puppet, fade)
+		return
 	var extent := Rect2((ROBE_REGION.position - ROBE_PIVOT) * ROBE_SCALE, ROBE_REGION.size * ROBE_SCALE)
 	var outline := PackedVector2Array([puppet * extent.position,
 		puppet * Vector2(extent.end.x, extent.position.y), puppet * extent.end,
 		puppet * Vector2(extent.position.x, extent.end.y)])
 	# Only the robe sits behind the railing. The arms and animated cuffs can pass in front.
-	var rail_y := RAIL_TOP + STAGE_DROP + overhang
+	var rail_y := lerpf(RAIL_TOP + STAGE_DROP, SIZE.y, stage_presence)
 	var above_rail := PackedVector2Array([Vector2.ZERO, Vector2(SIZE.x, 0),
 		Vector2(SIZE.x, rail_y), Vector2(0, rail_y)])
 	var clipped := Geometry2D.intersect_polygons(outline, above_rail)
@@ -429,33 +511,49 @@ func _draw_cutout(texture: Texture2D, source: Rect2, extent: Rect2, pose: Transf
 
 
 func _face(run: Run, fade: float) -> void:
+	var exposure := run.weak_edge_strength()
 	if run.folds >= Run.MASK_FOLDS and run.phase != Run.Phase.MASK:
 		var drop := smoothstep(0.06, Run.UNMASK_TIME - 0.09, run.age) if run.phase == Run.Phase.UNMASK else 1.0
 		_draw_empty_face_edge(fade * smoothstep(0.10, 0.44, drop))
 		var at := face.lerp(mask_landing, drop) + Vector2(0, -58.0 * sin(drop * PI))
 		var tone := Color.WHITE.lerp(Color("#746659"), drop)
 		_draw_mask(at, MASK_SIZE * lerpf(1.0, 0.48, drop), lerpf(head.get_rotation(), 0.70, drop), tone)
-		if run.vulnerable(run.time):
-			_draw_cuff(hands[run.active_side])
+		if exposure > 0.0:
+			var cuff := hands[run.active_side]
+			_glow(cuff, Vector2(41, 33), Color(0.98, 0.59, 0.23, exposure * 0.45))
+			_cuff_shape(cuff, Color(GOLD, exposure), Color("#76381f"))
 		return
-	if run.vulnerable(run.time):
-		_glow(face, Vector2(53, 42), Color(0.96, 0.64, 0.32, 0.38))
 	var angle := head.get_rotation()
-	_draw_mask(face, MASK_SIZE * lerpf(1.0, 1.12, bow), angle, Color(1.0, 1.0, 1.0, fade))
+	var extent := MASK_SIZE * lerpf(1.0, 1.12, bow)
+	if exposure > 0.0:
+		_glow(face, Vector2(49, 43), Color(0.96, 0.64, 0.32, exposure * 0.37))
+	_draw_mask(face, extent, angle, Color(1.0, 1.0, 1.0, fade))
+	if exposure > 0.0:
+		var rim := PackedVector2Array()
+		for point: Vector2 in MASK_EDGE:
+			rim.append(face + ((point - Vector2(0.5, 0.5)) * (extent + Vector2(2, 2))).rotated(angle))
+		rim.append(rim[0])
+		canvas.draw_polyline(rim, Color("#4b281b"), 4.4, true)
+		canvas.draw_polyline(rim, Color(WHITE, exposure), 2.25, true)
 	for index in range(run.folds):
 		var crease := head * (FACE_OFFSET + Vector2(4.0 - 3.0 * index, -7.0 + index * 7.0))
 		var line := PackedVector2Array([crease + Vector2(-12, -9), crease + Vector2(-6, 1), crease,
 			crease + Vector2(5, 7), crease + Vector2(9, 8)])
 		canvas.draw_polyline(line, Color(0.42, 0.19, 0.12, fade), 1.5, true)
+		if index == run.folds - 1 and run.time - run.last_impact < 0.30:
+			var flare := 1.0 - smoothstep(0.08, 0.30, run.time - run.last_impact)
+			var flap := PackedVector2Array([line[0], line[1], line[2], line[3], crease + Vector2(10, -9) * flare])
+			canvas.draw_colored_polygon(flap, Color(WHITE, flare * 0.86))
+			canvas.draw_polyline(line, Color("#54291f"), 2.0, true)
 
-func _draw_cuff(at: Vector2) -> void:
-	_glow(at, Vector2(41, 33), Color(0.98, 0.59, 0.23, 0.49))
+func _cuff_shape(at: Vector2, edge_color: Color, fill: Color) -> void:
 	var edge := PackedVector2Array([at + Vector2(-14, 0), at + Vector2(-9, -10), at + Vector2(9, -10),
 		at + Vector2(14, 0), at + Vector2(9, 10), at + Vector2(-9, 10)])
-	canvas.draw_colored_polygon(edge, Color("#76381f"))
+	canvas.draw_colored_polygon(edge, fill)
 	edge.append(edge[0])
-	canvas.draw_polyline(edge, GOLD, 2.0, true)
-	canvas.draw_circle(at, 3.2, WHITE, true, -1.0, true)
+	canvas.draw_polyline(edge, Color("#4b281b").lerp(Color.TRANSPARENT, 1.0 - edge_color.a), 4.6, true)
+	canvas.draw_polyline(edge, edge_color, 2.3, true)
+	canvas.draw_circle(at, 3.2, Color(WHITE, edge_color.a), true, -1.0, true)
 
 func _draw_empty_face_edge(fade: float) -> void:
 	# The atlas already contains the dark opening. Trace only its inner paper edge.
@@ -479,7 +577,7 @@ func _floor_points(world: PackedVector2Array) -> PackedVector2Array:
 func _sleeves(run: Run, fade: float) -> void:
 	for side in range(2):
 		var sign_x := -1.0 if side == 0 else 1.0
-		sleeve_art.paint(hands[side], sign_x, cloth_angles[side], fade, run.sleeve_left(side))
+		sleeve_art.paint(hands[side], sign_x, cloth_angles[side], fade, run.sleeve_left(side), size_scale)
 
 func _companions(run: Run) -> void:
 	var strike := 0.0

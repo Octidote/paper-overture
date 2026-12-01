@@ -11,12 +11,12 @@ var canvas: Node2D
 func _init(target: Node2D) -> void:
 	canvas = target
 
-func paint(wrist: Vector2, side: float, angle: float, alpha: float, intact: bool) -> void:
+func paint(wrist: Vector2, side: float, angle: float, alpha: float, intact: bool, scale := 1.0) -> void:
 	if not intact:
 		var tear := PackedVector2Array()
 		for point: Vector2 in [Vector2(-7, -6), Vector2(20, -2), Vector2(17, 10),
 			Vector2(24, 16), Vector2(13, 14), Vector2(13, 23), Vector2(-7, 10)]:
-			tear.append(wrist + _offset(point, side, angle))
+			tear.append(wrist + _offset(point, side, angle) * scale)
 		canvas.draw_colored_polygon(tear, Color(Color("#742820"), alpha))
 		canvas.draw_polyline(tear, Color(Color("#aa6040"), alpha), 1.4, true)
 		return
@@ -31,15 +31,15 @@ func paint(wrist: Vector2, side: float, angle: float, alpha: float, intact: bool
 		var outside: Vector2 = OUTSIDE[index]
 		var inside: Vector2 = INSIDE[index]
 		var crease := outside.lerp(inside, 0.28 + 0.17 * sin(index * 0.40))
-		points.append_array([wrist + _offset(outside, side, angle), wrist + _offset(crease, side, angle),
-			wrist + _offset(inside, side, angle)])
+		points.append_array([wrist + _offset(outside, side, angle) * scale, wrist + _offset(crease, side, angle) * scale,
+			wrist + _offset(inside, side, angle) * scale])
 		var u := lerpf(0.34, 0.64, float(index) / (OUTSIDE.size() - 1))
 		uv.append_array([Vector2(u, 0.04), Vector2(u, 0.41), Vector2(u, 0.96)])
 		colors.append_array([Color(0.89, 0.74, 0.61, alpha), Color(1.0, 0.93, 0.80, alpha),
 			Color(0.70, 0.53, 0.47, alpha)])
 		hem.append(points[-1])
 		fold.append(points[-2])
-		lower_fold.append(wrist + _offset(outside.lerp(inside, 0.76 - 0.12 * sin(index * 0.67)), side, angle))
+		lower_fold.append(wrist + _offset(outside.lerp(inside, 0.76 - 0.12 * sin(index * 0.67)), side, angle) * scale)
 		if index < OUTSIDE.size() - 1:
 			var a := index * 3
 			triangles.append_array([a, a + 1, a + 3, a + 1, a + 4, a + 3,

@@ -104,17 +104,31 @@ func _check_chapter() -> void:
 			stage._process_boss(Model.STEP)
 		_check(final_fight.phase == Boss.Phase.READY, "The first sweep waits the full two beats after confirmation")
 		stage._process_boss(Model.STEP)
-		_check(final_fight.phase == Boss.Phase.MASK, "The first sweep begins after the two-beat count-in")
+		_check(final_fight.phase == Boss.Phase.MASK and final_fight.action == Boss.Action.ENTER,
+			"The entrance begins after the two-beat count-in")
 		_key(stage.preferences.keys[5])
 		var dodge_at := -INF
-		var stand := Vector2(480, 276)
+		var stand := Boss.START
 		for index in range(5400):
 			if final_fight.attack == Boss.Attack.PAPER and final_fight.action == Boss.Action.WINDUP \
 					and final_fight.time >= final_fight.attack_at + Boss.PAPER_LOCK and dodge_at != final_fight.attack_at:
 				dodge_at = final_fight.attack_at
-				stand = Boss.PAPER_ORIGIN + final_fight.paper_aim.rotated(Boss.PAPER_SPREAD * 0.5) * final_fight.position.distance_to(Boss.PAPER_ORIGIN)
-			elif final_fight.attack == Boss.Attack.SWEEP:
-				stand = Vector2(480, 276)
+				var origin := final_fight.paper_origin
+				var distance := maxf(115.0, final_fight.position.distance_to(origin))
+				stand = origin + final_fight.paper_aim.rotated(Boss.PAPER_SPREAD * 0.5) * distance
+				if not Boss.PLAY_AREA.has_point(stand):
+					stand = origin + final_fight.paper_aim.rotated(-Boss.PAPER_SPREAD * 0.5) * distance
+			elif final_fight.attack == Boss.Attack.SWEEP and final_fight.sweep_locked and final_fight.action == Boss.Action.WINDUP \
+					and dodge_at != final_fight.attack_at:
+				dodge_at = final_fight.attack_at
+				stand = final_fight.sweep_origin + final_fight.sweep_direction * 176.0
+				if not Boss.PLAY_AREA.has_point(stand):
+					for side: float in [-1.0, 1.0]:
+						var flank := final_fight.sweep_origin + final_fight.sweep_direction.rotated(side * 1.9) * 128.0
+						if Boss.PLAY_AREA.has_point(flank):
+							stand = flank
+							break
+			stand = stand.clamp(Boss.PLAY_AREA.position, Boss.PLAY_AREA.end)
 			if final_fight.vulnerable(final_fight.time):
 				stage._reset_clock()
 				stage.model.aim = final_fight.position.direction_to(final_fight.weak_point())

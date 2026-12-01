@@ -83,11 +83,24 @@ var shots: Array[Shot] = []
 var events: Array[Dictionary] = []
 var practicing := false
 var escort: Escort
+var _instruments: Array[Resource] = RULES.instruments
 var _waves: Array[Resource] = RULES.waves
 var _echoes: Array[Dictionary] = []
 var _spawn_index := 0
 var _next_id := 0
 var _next_shot_id := 0
+
+func _init(story_combat := false) -> void:
+	if story_combat:
+		_instruments = RULES.instruments.duplicate()
+		var pipa := _instruments[0].duplicate()
+		pipa.width = 22.0
+		_instruments[0] = pipa
+		var bells := _instruments[2].duplicate()
+		bells.reach = 170.0
+		bells.wave_speed = 1050.0
+		bells.cooldown = 0.90
+		_instruments[2] = bells
 
 static func beat_near(value: float) -> bool:
 	return absf(value - roundf(value / BEAT) * BEAT) <= WINDOW + 0.000001
@@ -120,7 +133,7 @@ func wave_count() -> int:
 	return _waves.size()
 
 func instrument(index: int) -> Resource:
-	return RULES.instruments[index]
+	return _instruments[index]
 
 func wave_data() -> Resource:
 	return _waves[wave]

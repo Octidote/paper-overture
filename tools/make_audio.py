@@ -52,28 +52,148 @@ def backing(time):
     return drum(phase, number % 4 == 0) + bed + offbeat
 
 
-def pipa(time):
-    return 0.25 * sum(pluck(time - index * 0.024, hz) for index, hz in enumerate((349.23, 440.0, 523.25)))
-
-
-def suona(time):
-    center = 360 * time + 2.0 * (1 - math.exp(-time * 25))
-    envelope = min(1.0, time / 0.021) * math.exp(-time * 11)
-    buzz = sum(math.sin(TAU * center * h) / (h * 1.25) for h in (1, 2, 3, 5, 7))
-    return 0.51 * envelope * buzz
-
-
-def bells(time):
-    return sum(
-        sine(hz, time) * math.exp(-time * rate) * gain
-        for hz, rate, gain in ((218, 5.4, 0.31), (331, 7, 0.18), (479, 13, 0.10), (612, 16, 0.08))
-    )
-
-
 def grain(frame):
     bits = (frame * 747796405 + 2891336453) & 0xFFFFFFFF
     bits = (((bits >> ((bits >> 28) + 4)) ^ bits) * 277803737) & 0xFFFFFFFF
     return ((bits ^ (bits >> 22)) / 2147483648) - 1.0
+
+
+def soft_grain(time, take):
+    frame = int(time * RATE) + 8192 * take
+    return (grain(frame) + 2 * grain(frame - 1) + grain(frame - 2)) * 0.25
+
+
+def string_note(time, frequency, take, strength):
+    if time < 0:
+        return 0.0
+    # Dry pluck, resonant pluck, and a clear attack for fast strokes.
+    node, damping, brightness, wood_gain, touch = (
+        (0.105, 20.0, 1.03, 0.15, 0.15),
+        (0.28, 3.8, 1.52, 0.12, 0.055),
+        (0.18, 9.2, 1.13, 0.085, 0.095),
+    )[take]
+    bend = frequency * time - (0.095 + take * 0.025) * (1 - math.exp(-time * 29))
+    string = sum(
+        math.sin(TAU * bend * partial) * math.sin(math.pi * partial * node)
+        * math.exp(-time * (damping + partial * (0.75 + brightness * 0.22))) / partial ** brightness
+        for partial in range(1, 9)
+    )
+    wood = (sine(183, time) + 0.42 * sine(352, time)) * math.exp(-time * 25)
+    contact = soft_grain(time, take) * math.exp(-time * 125)
+    return 0.53 * string + (wood_gain + strength * 0.018) * wood + (touch + strength * 0.031) * contact
+
+
+D3, F3, G3, A3, C4, D4, F4 = 146.832, 174.614, 196.0, 220.0, 261.626, 293.665, 349.228
+PIPA_ATTACKS = (
+    ((0.0, D4, 1.0),),
+    ((0.0, A3, 1.0), (0.096, D4, 0.96)),
+    ((0.0, F4, 1.0), (0.078, D4, 0.93), (0.156, A3, 0.92)),
+)
+BELL_ATTACKS = (
+    ((0.0, D3, 1.0),),
+    ((0.0, G3, 0.85), (0.103, G3, 1.0)),
+    ((0.0, C4, 1.0), (0.090, F3, 0.94), (0.180, D3, 0.90)),
+)
+
+
+def stage_pipa(time, take, strength, performance):
+    if performance:
+        stroke = string_note(time, D4, take, strength)
+        if take == 2:
+            stroke += 0.52 * string_note(time - 0.088, D4, 0, strength)
+        return 0.78 * stroke
+    strokes = sum(gain * string_note(time - offset, note, take, strength) for offset, note, gain in PIPA_ATTACKS[take])
+    if strength == 2:
+        root = PIPA_ATTACKS[take][0][1]
+        strokes += 0.19 * string_note(time, root * 0.5, 1, 0)
+    return strokes
+
+
+def stage_suona(time, take, strength, performance):
+    # The chart voices hold one pitch; the longer combat calls glide in opposite directions.
+    start, end, glide = (D4, D4, 0.12) if performance else (
+        (F3, F3, 0.08), (A3, D4, 0.137), (F4, D4, 0.157),
+    )[take]
+    onset, sustain, slope, brightness, air, vibrato = (
+        (0.009, 0.065, 32.0, 1.02, 0.030, 0.005),
+        (0.014, 0.187, 18.0, 0.82, 0.040, 0.014),
+        (0.019, 0.248, 13.0, 0.67, 0.069, 0.049),
+    )[take]
+    phrase = sustain + (0.022 if performance else 0.018 * strength)
+    body = min(1.0, time / onset) * (0.84 + 0.16 * math.exp(-time * 8))
+    release = math.exp(-max(0.0, time - phrase) * (slope * 0.82 if performance else slope))
+    u = min(1.0, time / glide)
+    pitch_cycles = start * u * glide + (end - start) * glide * u**3 * (1.0 - 0.5 * u)
+    pitch_cycles += end * max(0.0, time - glide)
+    drift = vibrato * sine(5.1 + 0.4 * take, time) * (1.0 - math.exp(-time * 9))
+    phase = TAU * (pitch_cycles + drift)
+    reed = sum(
+        math.sin(phase * partial + weight * take) * weight
+        * (brightness * (0.76 + (0.24 + 0.065 * strength) * math.exp(-time * 15)) if partial > 1 else 1.0)
+        for partial, weight in ((1, 0.34), (2, 0.21), (3, 0.13), (4, 0.064), (5, 0.042), (6, 0.024))
+    )
+    breath = soft_grain(time, take) * (air + 0.060 * math.exp(-time * 50))
+    tube = 0.075 * sine(start * 0.5, time) * math.exp(-time * 13) if strength == 2 else 0.0
+    return body * release * ((0.85 + strength * 0.065) * reed + breath + tube)
+
+
+def bell_note(time, frequency, take, strength):
+    if time < 0:
+        return 0.0
+    # Deep bronze, a dry rim strike, and a lighter mallet.
+    low, bright, damping, contact = (
+        (1.22, 0.64, 0.76, 0.85),
+        (0.83, 1.45, 2.7, 1.16),
+        (1.02, 1.14, 1.42, 1.04),
+    )[take]
+    modes = ((1, 0.34, 4.0), (1.50, 0.18, 5.4), (2.09, 0.16, 8.0), (2.74, 0.071, 12.0),
+             (3.91, 0.043, 20.0), (5.24, 0.022, 33.0))
+    metal = sum(
+        sine(frequency * mode * (1.0 + 0.002 * take * (mode - 1.0)), time)
+        * gain * math.exp(-time * decay * damping) * (low if mode < 2.0 else bright)
+        for mode, gain, decay in modes
+    )
+    mallet = (soft_grain(time, take) * 0.18 + sine(322, time) * 0.12) * math.exp(-time * 88) * contact
+    resonance = 0.075 * sine(frequency * 0.5, time) * math.exp(-time * 5.2) if strength == 2 else 0.0
+    return (0.86 + strength * 0.065) * metal + (0.78 + strength * 0.19) * mallet + resonance
+
+
+def stage_bells(time, take, strength, performance):
+    if performance:
+        tone = bell_note(time, D4, (1, 0, 2)[take], strength)
+        if take == 2:
+            tone += 0.49 * bell_note(time - 0.098, D4, 1, strength)
+        return tone
+    return sum(gain * bell_note(time - offset, note, take, strength) for offset, note, gain in BELL_ATTACKS[take])
+
+
+def sleeve_sound(time, catching):
+    frame = round(time * RATE)
+    wool = sum(grain(frame // 2 - offset) for offset in range(5)) * 0.2
+    travel = min(1.0, time / (0.013 if catching else 0.041)) * math.exp(-time * (34 if catching else 17))
+    thump = 0.12 * sine(125, time) * math.exp(-time * 45) if catching else 0.0
+    return (0.26 * wool + thump) * travel
+
+
+def write_instruments(action=True, performance=True):
+    voices = (
+        ("pipa", stage_pipa, 0.55, 0.67, 0.088, 0.079),
+        ("suona", stage_suona, 0.47, 0.59, 0.119, 0.139),
+        ("bells", stage_bells, 0.96, 1.09, 0.104, 0.099),
+    )
+    for name, voice, combat_tail, performance_tail, action_rms, performance_rms in voices:
+        if action:
+            for strength, label in enumerate(("plain", "beat", "ensemble")):
+                for take, suffix in enumerate("abc"):
+                    asset = name if strength == 0 and take == 0 else f"{name}-{label}-{suffix}"
+                    write_clip(asset, combat_tail, lambda t: voice(t, take, strength, False),
+                               release=0.10, target_rms=action_rms * (1.0, 1.12, 1.23)[strength])
+        if performance:
+            for take, suffix in enumerate(("", "-b", "-c")):
+                write_clip(f"rehearsal-{name}{suffix}", performance_tail,
+                           lambda t: voice(t, take, 0, True), release=0.13, target_rms=performance_rms)
+    if action:
+        write_clip("bells-echo", 0.35, lambda t: bell_note(t, D3, 0, 0), release=0.12, target_rms=0.094)
 
 
 def paper_hit(time):
@@ -174,26 +294,10 @@ def rehearsal_drum(time):
     return 0.56 * skin * math.exp(-time * 12) + 0.20 * mallet
 
 
-def rehearsal_reed(time):
-    frequency = 293.665
-    envelope = min(1.0, time / 0.036) * math.exp(-time * 6.0) * min(1.0, (0.49 - time) / 0.06)
-    buzz = sum(gain * sine(frequency * harmonic, time) for harmonic, gain in ((1, 0.37), (2, 0.18), (3, 0.21), (5, 0.1), (7, 0.045)))
-    return buzz * envelope
-
-
-def rehearsal_bell(time):
-    return sum(
-        gain * sine(293.665 * mode, time) * math.exp(-time * decay)
-        for mode, gain, decay in ((1, 0.48, 6.5), (2.01, 0.13, 10), (2.67, 0.15, 12), (3.82, 0.07, 19))
-    )
-
-
 def write_rehearsal():
     write_clip("rehearsal-clapper", 0.14, rehearsal_clapper)
     write_clip("rehearsal-drum", 0.46, rehearsal_drum)
-    write_clip("rehearsal-pipa", 0.48, lambda time: 0.75 * pluck(time, 293.665))
-    write_clip("rehearsal-suona", 0.49, rehearsal_reed)
-    write_clip("rehearsal-bells", 0.73, rehearsal_bell)
+    write_instruments(action=False)
 
 
 def finale_reed(time, frequency, sustain):
@@ -245,13 +349,30 @@ def write_endless():
                + 0.59 * paper_beat(t) + 0.20 * sine(63, t) * math.exp(-t * 12))
 
 
-def write_clip(name, seconds, source):
+def soft_peak(sample):
+    excess = max(0.0, abs(sample) - 18000)
+    if excess == 0.0:
+        return sample
+    return math.copysign(18000 + 9000 * excess / (9000 + excess), sample)
+
+
+def write_clip(name, seconds, source, release=230 / RATE, target_rms=None):
     total = round(RATE * seconds)
     samples = array("h")
     for i in range(total):
-        taper = min(1, i / 120, (total - i) / 230)
+        taper = min(1, i / 120, (total - i) / (release * RATE))
+        if release > 0.01:
+            taper = taper * taper * (3.0 - 2.0 * taper)
         signal = max(-1, min(1, taper * source(i / RATE)))
         samples.append(round(signal * 32000))
+    if target_rms is not None:
+        target = 32000 * target_rms
+        gain = target / math.sqrt(sum(sample * sample for sample in samples) / total)
+        for _ in range(4):
+            leveled = array("h", (round(soft_peak(gain * sample)) for sample in samples))
+            rms = math.sqrt(sum(sample * sample for sample in leveled) / total)
+            gain *= target / rms
+        samples = leveled
     with wave.open(str(ASSETS / (name + ".wav")), "wb") as handle:
         handle.setnchannels(1)
         handle.setsampwidth(2)
@@ -267,7 +388,13 @@ if __name__ == "__main__":
     parser.add_argument("--finale-only", action="store_true")
     parser.add_argument("--endless-only", action="store_true")
     parser.add_argument("--beat-only", action="store_true")
+    parser.add_argument("--instruments-only", action="store_true")
     args = parser.parse_args()
+    if args.instruments_only:
+        write_instruments()
+        write_clip("boss-sleeve-open", 0.21, lambda t: sleeve_sound(t, False))
+        write_clip("boss-sleeve-block", 0.16, lambda t: sleeve_sound(t, True))
+        raise SystemExit(0)
     if args.beat_only:
         write_clip("arena-beat", 15.0, arena_beat)
         raise SystemExit(0)
@@ -283,10 +410,9 @@ if __name__ == "__main__":
     if not args.impact_only and not args.transition_only:
         write_clip("backing", 15.0, backing)
         write_clip("arena-beat", 15.0, arena_beat)
-        write_clip("pipa", 0.44, pipa)
-        write_clip("suona", 0.31, suona)
-        write_clip("bells", 0.78, bells)
-        write_clip("ensemble", 0.45, lambda t: 0.70 * bells(t) + 0.44 * drum(t, True))
+        write_instruments(performance=False)
+        write_clip("boss-sleeve-open", 0.21, lambda t: sleeve_sound(t, False))
+        write_clip("boss-sleeve-block", 0.16, lambda t: sleeve_sound(t, True))
         write_clip("impact", 0.16, lambda t: 0.34 * drum(t, False))
         write_rehearsal()
         write_finale()

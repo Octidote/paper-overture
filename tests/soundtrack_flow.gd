@@ -82,6 +82,7 @@ func _run() -> void:
 	stage._start_rehearsal()
 	_step(stage)
 	_check(not music.playing and not stage.drum.playing, "Chapter three owns its performance audio")
+	_check_instrument_voices(stage)
 	stage._start_boss(true)
 	_step(stage)
 	_check(not music.playing, "Reveal starts without battle music")
@@ -122,6 +123,58 @@ func _run() -> void:
 	stage.queue_free()
 	await process_frame
 	quit(1 if failures else 0)
+
+func _check_instrument_voices(stage: Node) -> void:
+	var instruments = stage.instrument_audio
+	instruments._random.seed = 231208
+	for index in range(3):
+		var action = instruments._action[index]
+		var note = instruments._rehearsal[index]
+		instruments.play_action(index, false, false)
+		instruments.play_action(index, false, false)
+		_check(action._players[0].playing and action._players[1].playing
+			and action._players[0].stream != action._players[1].stream, "Repeated attacks alternate without cutting tails")
+		instruments.play_action(index, true, false)
+		_check(action._players[2].stream.resource_path.contains("-beat-"), "Timed attacks select the accent")
+		instruments.play_action(index, true, true)
+		_check(action._players[0].stream.resource_path.contains("-ensemble-"), "Ensemble accents stay within the voice limit")
+		instruments.play_note(index, 7)
+		instruments.play_note(index, 7)
+		_check(note._players[0].stream != note._players[1].stream and note._players[0].playing and note._players[1].playing
+			and is_equal_approx(note._players[1].pitch_scale, pow(2.0, 7.0 / 12.0)), "Rehearsal alternates takes at the chart pitch")
+		_check_take_cycles(action, 4)
+		_check_take_cycles(note, 2)
+	stage._pause()
+	_check(instruments._rehearsal[0]._players[0].stream_paused, "Pausing rehearsal freezes the instrument tail")
+	stage._pause()
+	_check(not instruments._rehearsal[0]._players[0].stream_paused, "Resuming releases the same tail")
+	stage._toggle_sound()
+	_check(not instruments._rehearsal[0]._players[0].playing and not instruments._action[0]._players[0].playing,
+		"Mute stops both instrument banks")
+	stage._toggle_sound()
+	var bells = instruments._action[2]
+	var previous: int = bells._last_take
+	instruments.play_bell_echo()
+	_check(bells._last_take == previous and instruments._echo.playing and is_equal_approx(instruments._echo.volume_db, -10.0),
+		"The softer bell echo plays independently of the next attack draw")
+
+func _check_take_cycles(voice, previous_draws: int) -> void:
+	var previous: int = voice._last_take
+	var take_count: int = voice.TAKE_COUNT
+	for index in range(posmod(-previous_draws, take_count)):
+		var take: int = voice._draw_take()
+		_check(take != previous, "The current bag does not repeat its previous take")
+		previous = take
+	var orders: Dictionary = {}
+	for cycle in range(8):
+		var takes: Array[int] = []
+		for index in range(take_count):
+			var take: int = voice._draw_take()
+			_check(take != previous and take not in takes, "Each bag uses all three phrases without repeats at a boundary")
+			takes.append(take)
+			previous = take
+		orders[str(takes)] = true
+	_check(orders.size() >= 3, "Subsequent bags shuffle rather than repeat a fixed order")
 
 func _step(stage: Node) -> void:
 	stage._sync_soundtrack()
