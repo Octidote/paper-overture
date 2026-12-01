@@ -1,6 +1,7 @@
 extends RefCounted
 
 const TownGate = preload("res://town_gate.gd")
+const PaperEnemies = preload("res://paper_enemies.gd")
 const PLAYER_RADIUS := 14.0
 const FIELD := Rect2(-535, -440, 5565, 880)
 const GATE := 4500.0
@@ -11,32 +12,34 @@ const WALK_SPEED := 61.0
 const TRACK := [Vector2(0, 42), Vector2(670, -65), Vector2(1300, 35),
 	Vector2(1650, 6), Vector2(2200, 6), Vector2(2540, -45),
 	Vector2(3200, 59), Vector2(3890, -55), Vector2(GATE, 8)]
-enum Kind { CROW = 3, BADGER = 4, APE = 5 }
+const Kind = PaperEnemies.Kind
+const Rush = PaperEnemies.Rush
+const RUSH_CLEARANCE := 34.0
 
 const ENCOUNTERS := [
-	[310.0, Kind.CROW, -1.0], [650.0, Kind.BADGER, -1.0], [990.0, Kind.BADGER, 1.0],
-	[1430.0, Kind.APE, -1.0], [1490.0, Kind.CROW, 1.0], [2040.0, Kind.BADGER, -1.0],
-	[2280.0, Kind.CROW, -1.0], [2780.0, Kind.CROW, -1.0], [3060.0, Kind.APE, 1.0],
-	[3140.0, Kind.BADGER, -1.0], [3275.0, Kind.CROW, -1.0], [3500.0, Kind.BADGER, 1.0],
-	[3755.0, Kind.BADGER, -1.0], [3900.0, Kind.CROW, 1.0], [3960.0, Kind.BADGER, -1.0],
+	[310.0, Kind.LANTERN, -1.0], [650.0, Kind.BADGER, -1.0], [990.0, Kind.SHIELD, 1.0],
+	[1430.0, Kind.LANTERN, -1.0], [1430.0, Kind.SHIELD, -1.0], [2040.0, Kind.BADGER, -1.0],
+	[2280.0, Kind.LANTERN, -1.0],
+	[2780.0, Kind.SHIELD, -1.0], [3060.0, Kind.LANTERN, 1.0], [3140.0, Kind.BADGER, -1.0],
+	[3275.0, Kind.SHIELD, 1.0], [3500.0, Kind.BADGER, 1.0],
+	[3900.0, Kind.LANTERN, 1.0], [3900.0, Kind.SHIELD, 1.0], [3960.0, Kind.BADGER, -1.0],
 ]
-
-enum Motion { APPROACH, WARN, ATTACK, FLEE, CHASE }
 
 class Threat:
 	var unit
 	var kind: int
-	var motion := Motion.APPROACH
+	var rush := Rush.HUNT
 	var until := 0.0
+	var ready_at := 0.0
 	var start := Vector2.ZERO
 	var target := Vector2.ZERO
 	var previous := Vector2.ZERO
 	var flank := -1.0
+	var facing := Vector2.LEFT
 	var struck := false
-	var replacement := false
-	var rebind_delay := 1.60
-	var rebind_at := INF
-	var chase_after_rush := false
+	var shield_intact := false
+	var fuse_at := INF
+	var depart_at := INF
 
 var traveler := Vector2.ZERO
 var checkpoint := false
@@ -45,8 +48,7 @@ var charms := 3
 var protected_until := -1.0
 var shield_until := -1.0
 var blocked := ""
-var knot := Vector2.ZERO
-var knot_owner := 0
+var active_badger: Threat
 var interrupted := 0
 var shields_used := 0
 var threats: Dictionary[int, Threat] = {}
@@ -77,9 +79,8 @@ func walkable(point: Vector2, previous := Vector2.INF) -> Vector2:
 	return point if previous == Vector2.INF else TownGate.slide(previous, point, gate_origin(), PLAYER_RADIUS)
 
 func threat_motion(unit, target: Vector2) -> Vector2:
-	if unit.kind == Kind.CROW:
-		return target
-	return TownGate.slide(unit.position, target, gate_origin(), unit.radius)
+	var bounds := FIELD.grow(-unit.radius)
+	return TownGate.slide(unit.position, target.clamp(bounds.position, bounds.end), gate_origin(), unit.radius)
 
 func step(game, dt: float) -> void:
 	while _next < ENCOUNTERS.size() and traveler.x >= ENCOUNTERS[_next][0]:
@@ -89,22 +90,13 @@ func step(game, dt: float) -> void:
 	var next_x := minf(GATE, traveler.x + WALK_SPEED * dt)
 	var next_step := Vector2(next_x, trail_y(next_x))
 	blocked = ""
-	if knot_owner != 0 and knot.x >= traveler.x - 14.0 and next_x >= knot.x - 51.0:
-		blocked = "藤索拦路 · 击断绳结"
-	else:
-		for threat in threats.values():
-			if threat.motion not in [Motion.WARN, Motion.ATTACK]:
-				continue
-			if threat.kind == Kind.CROW and game.time >= threat.until - 0.20:
-				if _entering(traveler, next_step, threat.target, 47.0):
-					blocked = "前方有纸鸦 · 打断俯冲"
-			elif threat.kind == Kind.BADGER:
-				var here := Geometry2D.get_closest_point_to_segment(traveler, threat.start, threat.target)
-				var ahead := Geometry2D.get_closest_point_to_segment(next_step, threat.start, threat.target)
-				if traveler.distance_squared_to(here) >= 42.0 * 42.0 and next_step.distance_squared_to(ahead) < 42.0 * 42.0:
-					blocked = "前方有纸獾 · 击退横冲"
-			if not blocked.is_empty():
-				break
+	if active_badger != null:
+		var start := active_badger.start if active_badger.rush == Rush.WARN else Vector2(active_badger.unit.position)
+		var here := Geometry2D.get_closest_point_to_segment(traveler, start, active_badger.target)
+		var ahead := Geometry2D.get_closest_point_to_segment(next_step, start, active_badger.target)
+		if traveler.distance_squared_to(here) >= RUSH_CLEARANCE * RUSH_CLEARANCE \
+				and next_step.distance_squared_to(ahead) < RUSH_CLEARANCE * RUSH_CLEARANCE:
+			blocked = "纸獾挡路 · 出招打断"
 	if blocked.is_empty():
 		traveler = next_step
 	if not checkpoint and traveler.x >= CHECKPOINT:
@@ -112,117 +104,120 @@ func step(game, dt: float) -> void:
 		checkpoint_at = game.time
 		game.events.append({"kind": "escort_checkpoint", "position": traveler})
 
-func _entering(from: Vector2, to: Vector2, at: Vector2, radius: float) -> bool:
-	return from.distance_squared_to(at) >= radius * radius and to.distance_squared_to(at) < radius * radius
-
-func _arrive(game, kind: int, flank: float) -> void:
+func _arrive(game, kind: int, flank: float) -> Threat:
 	var threat := Threat.new()
 	threat.kind = kind
 	threat.flank = flank
-	threat.chase_after_rush = kind == Kind.BADGER and _next == ENCOUNTERS.size() - 1
-	if kind == Kind.APE and checkpoint:
-		threat.rebind_delay = 1.25
-	var at := Vector2(traveler.x + (224.0 if kind == Kind.APE else 154.0), traveler.y + flank * (117.0 if kind == Kind.CROW else 158.0))
-	if kind == Kind.CROW:
-		at = Vector2(traveler.x + 155.0, traveler.y - 112.0)
+	var at := traveler + Vector2(154, flank * 158.0)
+	if kind == Kind.LANTERN:
+		at = traveler + Vector2(116, flank * 92.0)
+	elif kind == Kind.SHIELD:
+		at = traveler + Vector2(245, flank * 164.0)
+		if traveler.x < BRIDGE_START and _on_bridge(at.x):
+			at.x = BRIDGE_START - 28.0
+	elif _on_bridge(traveler.x):
+		at.x = minf(at.x, BRIDGE_END - 12.0)
+		at.y = trail_y(at.x) + flank * 44.0
 	threat.unit = game.spawn(at, kind)
-	threat.unit.radius = 18.0 if kind == Kind.BADGER else 14.0
-	threat.unit.inertia = 0.76 if kind == Kind.BADGER else 1.0
-	threat.until = game.time + (0.72 if kind == Kind.CROW else 0.56)
+	threat.unit.health = PaperEnemies.HEALTH[kind]
+	threat.unit.radius = 16.0 if kind == Kind.BADGER else 18.0 if kind == Kind.SHIELD else 17.0
+	threat.unit.inertia = 0.83 if kind != Kind.LANTERN else 1.0
+	threat.unit.speed = 73.0 if kind == Kind.BADGER else 68.0 if kind == Kind.SHIELD else 76.0
+	threat.facing = at.direction_to(traveler)
+	threat.shield_intact = kind == Kind.SHIELD
+	threat.ready_at = game.time + 0.45
 	threats[threat.unit.id] = threat
+	return threat
 
-func walk(game, monster) -> Vector2:
+static func _on_bridge(x: float) -> bool:
+	return x >= BRIDGE_START and x <= BRIDGE_END
+
+func walk(game, monster, dt: float) -> Vector2:
 	var threat := threats.get(monster.id) as Threat
-	if threat == null:
+	if threat == null or monster.health <= 0.0 or threat.fuse_at < INF:
 		return Vector2.ZERO
 	threat.previous = monster.position
-	if threat.motion == Motion.FLEE:
-		return Vector2(-44.0, threat.flank * 65.0) if monster.stun <= 0.0 else Vector2.ZERO
-	if threat.motion == Motion.CHASE:
-		return monster.position.direction_to(traveler - Vector2(67, 0)) * 57.0
-	if threat.kind == Kind.CROW:
-		return _fly(game, threat)
+	if threat.depart_at < INF:
+		return Vector2(-72.0, threat.flank * 120.0) if monster.stun <= 0.0 else Vector2.ZERO
 	if threat.kind == Kind.BADGER:
-		return _rush(game, threat)
-	_weave(game, threat)
-	return Vector2.ZERO
+		return _rush(game, threat, dt)
+	if monster.stun > 0.0:
+		return Vector2.ZERO
+	return Vector2(monster.position).direction_to(traveler) * float(monster.speed)
 
-func _fly(game, threat: Threat) -> Vector2:
-	if threat.motion == Motion.APPROACH:
-		if game.time >= threat.until:
-			threat.motion = Motion.WARN
-			threat.until = game.time + 1.25
-			threat.target = traveler + Vector2(12, 0)
-		return threat.unit.position.direction_to(traveler + Vector2(45, -24)) * 143.0
-	if threat.motion == Motion.WARN:
-		if game.time < threat.until - 0.20:
-			threat.target = traveler + Vector2(12, 0)
-		if game.time >= threat.until:
-			threat.motion = Motion.ATTACK
-			threat.until = game.time + 0.16
-			threat.start = threat.unit.position
-		else:
-			var orbit := traveler + Vector2.from_angle(game.time * 4.1) * 54.0
-			return threat.unit.position.direction_to(orbit) * 96.0
-	if threat.motion == Motion.ATTACK:
-		return (threat.target - threat.start) / 0.16
-	return Vector2.ZERO
+func _rush(game, threat: Threat, dt: float) -> Vector2:
+	var at: Vector2 = threat.unit.position
+	if threat.rush == Rush.WARN:
+		if game.time < threat.until:
+			return Vector2.ZERO
+		threat.rush = Rush.CHARGE
+		threat.unit.stun = 0.0
+		threat.until = game.time + at.distance_to(threat.target) / PaperEnemies.RUSH_SPEED
+	if threat.rush == Rush.CHARGE:
+		return ((threat.target - at) / dt).limit_length(PaperEnemies.RUSH_SPEED)
+	if threat.rush == Rush.RECOVER:
+		if game.time < threat.until:
+			return Vector2.ZERO
+		threat.rush = Rush.HUNT
+	if active_badger == null and threat.unit.stun <= 0.0 and game.time >= threat.ready_at \
+			and at.distance_squared_to(traveler) <= 248.0 * 248.0:
+		active_badger = threat
+		threat.rush = Rush.WARN
+		threat.until = game.time + PaperEnemies.RUSH_WARNING
+		threat.struck = false
+		threat.unit.velocity = Vector2.ZERO
+		threat.start = at
+		var ahead := minf(GATE, traveler.x + 86.0)
+		var width := 146.0
+		if _on_bridge(at.x) and _on_bridge(traveler.x) and absf(at.y - trail_y(at.x)) <= 56.0:
+			ahead = minf(BRIDGE_END - 12.0, traveler.x + 61.0)
+			width = 44.0
+		var across := Vector2(ahead, trail_y(ahead) - threat.flank * width)
+		threat.target = threat_motion(threat.unit, at + (across - at).limit_length(290.0))
+		threat.facing = at.direction_to(threat.target)
+		game.events.append({"kind": "endless_charge_warn", "position": at})
+		return Vector2.ZERO
+	if threat.unit.stun > 0.0:
+		return Vector2.ZERO
+	return at.direction_to(traveler) * float(threat.unit.speed)
 
-func _rush(game, threat: Threat) -> Vector2:
-	if threat.motion == Motion.APPROACH and game.time >= threat.until:
-		threat.motion = Motion.WARN
-		threat.until = game.time + 0.78
-		threat.start = threat.unit.position
-		threat.target = Vector2(traveler.x + 81.0, trail_y(traveler.x + 81.0) - threat.flank * 142.0)
-	if threat.motion == Motion.WARN and game.time >= threat.until:
-		threat.motion = Motion.ATTACK
-		threat.until = game.time + 0.59
-	if threat.motion == Motion.ATTACK:
-		return (threat.target - threat.start) / 0.59
-	return Vector2.ZERO
-
-func _weave(game, threat: Threat) -> void:
-	if threat.motion == Motion.APPROACH and game.time >= threat.until:
-		threat.motion = Motion.WARN
-		threat.target = Vector2(traveler.x + 147.0, trail_y(traveler.x + 147.0))
-		threat.until = game.time + 0.60
-	if threat.motion == Motion.WARN and game.time >= threat.until and knot_owner == 0:
-		knot = threat.target
-		knot_owner = threat.unit.id
-		threat.motion = Motion.ATTACK
-		game.events.append({"kind": "escort_knot", "position": knot})
-	if threat.motion == Motion.ATTACK and knot_owner != threat.unit.id:
-		if game.time >= threat.rebind_at and traveler.distance_to(threat.unit.position) < 315.0 and knot_owner == 0:
-			threat.replacement = true
-			threat.rebind_at = INF
-			threat.motion = Motion.WARN
-			threat.until = game.time + 0.57
-			threat.target = Vector2(traveler.x + 88.0, trail_y(traveler.x + 88.0))
-
-func can_push(game, monster, shot) -> bool:
+func hit_force(game, monster, heading: Vector2, force: float, chain, shot) -> float:
 	var threat := threats.get(monster.id) as Threat
-	if threat == null or threat.motion == Motion.FLEE:
-		return true
-	if threat.kind == Kind.BADGER and threat.motion in [Motion.WARN, Motion.ATTACK]:
-		if shot == null or (shot.instrument != 1 and not shot.on_beat and not shot.ensemble):
-			game.events.append({"kind": "escort_brace", "position": monster.position})
-			return false
-	if threat.motion in [Motion.WARN, Motion.ATTACK] or threat.kind == Kind.CROW:
-		interrupted += 1
-		game.events.append({"kind": "escort_interrupt", "position": monster.position})
-	_flee(game.time, threat)
-	return true
+	if threat == null:
+		return force
+	if monster.health <= 0.0:
+		return -1.0
+	var damage := float(shot.damage) if shot != null else (maxf(1.0, chain.damage * 0.75) if chain != null else 1.0)
+	if threat.shield_intact:
+		if shot == null or shot.lantern_burst or not PaperEnemies.front_hit(heading, threat.facing):
+			threat.shield_intact = false
+			game.events.append({"kind": "endless_shield_break", "position": monster.position, "direction": threat.facing})
+		else:
+			force *= PaperEnemies.SHIELD_FORCE
+			damage *= PaperEnemies.SHIELD_DAMAGE
+	if threat == active_badger:
+		if PaperEnemies.stops_rush(shot):
+			_stop_rush(game.time, threat)
+			interrupted += 1
+			game.events.append({"kind": "endless_charge_stop", "position": monster.position, "direction": heading})
+		else:
+			force = 0.0
+	if threat.kind == Kind.LANTERN and threat.fuse_at == INF and PaperEnemies.lights_lantern(shot, chain):
+		threat.fuse_at = game.time + PaperEnemies.LANTERN_FUSE
+		game.events.append({"kind": "endless_lantern_lit", "position": monster.position})
+	if threat.fuse_at == INF:
+		monster.health -= damage
+		if monster.health <= 0.0:
+			monster.vanish_at = game.time + (PaperEnemies.CARRY_TIME if force * monster.inertia >= PaperEnemies.CARRY_SPEED else 0.13)
+			if threat == active_badger:
+				_stop_rush(game.time, threat)
+	return force
 
-func _flee(time: float, threat: Threat) -> void:
-	threat.motion = Motion.FLEE
-	threat.until = time + 1.35
-
-func hit_knot(game) -> void:
-	var owner := threats.get(knot_owner) as Threat
-	if owner != null and owner.motion == Motion.ATTACK and not owner.replacement:
-		owner.rebind_at = game.time + owner.rebind_delay
-	game.events.append({"kind": "escort_cut", "position": knot})
-	knot_owner = 0
+func _stop_rush(time: float, threat: Threat) -> void:
+	threat.rush = Rush.RECOVER
+	threat.until = time + PaperEnemies.RUSH_RECOVERY
+	threat.ready_at = time + PaperEnemies.RUSH_WIND_DOWN
+	active_badger = null
 
 func shield(game) -> void:
 	shield_until = game.time + game.BEAT
@@ -243,22 +238,38 @@ func _hurt(game) -> void:
 func finish(game) -> void:
 	for id in threats.keys():
 		var threat := threats[id]
-		if threat.motion == Motion.ATTACK:
-			if threat.kind == Kind.CROW and game.time >= threat.until:
-				if traveler.distance_squared_to(threat.target) < 47.0 * 47.0:
-					_hurt(game)
-				_flee(game.time, threat)
-			elif threat.kind == Kind.BADGER:
-				var path := Geometry2D.get_closest_point_to_segment(traveler, threat.previous, threat.unit.position)
-				if not threat.struck and path.distance_squared_to(traveler) <= 34.0 * 34.0:
-					_hurt(game)
-					threat.struck = true
-				if game.time >= threat.until:
-					if threat.chase_after_rush:
-						threat.motion = Motion.CHASE
-					else:
-						_flee(game.time, threat)
-		var retired: bool = (threat.motion == Motion.FLEE and game.time >= threat.until) or threat.unit.position.x < traveler.x - 475.0
-		if retired and id != knot_owner:
-			game.monsters.erase(threat.unit)
-			threats.erase(id)
+		var at: Vector2 = threat.unit.position
+		if threat.fuse_at < INF:
+			if game.time >= threat.fuse_at:
+				game.shots.append(game._lantern_burst(at))
+				game.events.append({"kind": "endless_lantern_burst", "position": at})
+				_remove(game, threat, true)
+			continue
+		if threat.unit.health <= 0.0:
+			if game.time >= threat.unit.vanish_at:
+				_remove(game, threat, true)
+			continue
+		if threat.rush == Rush.CHARGE:
+			var path := Geometry2D.get_closest_point_to_segment(traveler, threat.previous, at)
+			if not threat.struck and path.distance_squared_to(traveler) < RUSH_CLEARANCE * RUSH_CLEARANCE:
+				_hurt(game)
+				threat.struck = true
+			if game.time >= threat.until or at.distance_squared_to(threat.target) < 1.0:
+				_stop_rush(game.time, threat)
+		elif threat.kind != Kind.BADGER and threat.depart_at == INF and threat.unit.stun <= 0.0 \
+				and at.distance_squared_to(traveler) < 30.0 * 30.0:
+			_hurt(game)
+			threat.depart_at = game.time + 0.65
+		if game.time >= threat.depart_at or at.x < traveler.x - 475.0:
+			_remove(game, threat, false)
+
+func _remove(game, threat: Threat, defeated: bool) -> void:
+	if active_badger == threat:
+		active_badger = null
+	if defeated:
+		var velocity: Vector2 = threat.unit.velocity
+		game.clears += 1
+		game.events.append({"kind": "endless_clear", "position": threat.unit.position,
+			"direction": velocity.normalized(), "enemy": threat.kind})
+	game.monsters.erase(threat.unit)
+	threats.erase(threat.unit.id)

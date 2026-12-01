@@ -1,14 +1,14 @@
 extends RefCounted
 
-const VOLUME_KEYS := ["master", "music", "effects"]
-const BUSES: Array[StringName] = [&"Master", &"Music", &"Effects"]
+const VOLUME_KEYS := ["master", "music", "effects", "beat"]
+const BUSES: Array[StringName] = [&"Master", &"Music", &"Effects", &"Beat"]
 const FRAME_LIMITS := [0, 30, 60, 120]
 const ACTIONS := ["up", "left", "down", "right", "attack", "pipa", "suona", "bells"]
 const DEFAULT_KEYS := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_SPACE, KEY_1, KEY_2, KEY_3]
 const RESERVED_KEYS := [KEY_NONE, KEY_ESCAPE, KEY_TAB, KEY_BACKTAB, KEY_ENTER, KEY_KP_ENTER,
 	KEY_UP, KEY_LEFT, KEY_DOWN, KEY_RIGHT, KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META]
 
-var volumes: Array[int] = [100, 100, 100]
+var volumes: Array[int] = [100, 100, 100, 100]
 var keys: Array[int] = []
 var frame_limit := 0
 var vsync := true
@@ -18,7 +18,9 @@ func _init() -> void:
 
 func load_from(config: ConfigFile) -> void:
 	for index in range(VOLUME_KEYS.size()):
-		var volume: Variant = config.get_value("audio", VOLUME_KEYS[index], 100)
+		var key: String = VOLUME_KEYS[index]
+		var default_level := volumes[1] if key == "beat" else 100
+		var volume: Variant = config.get_value("audio", key, default_level)
 		if volume is int:
 			volumes[index] = clampi(volume, 0, 100)
 	var limit: Variant = config.get_value("display", "frame_limit", 0)

@@ -2,6 +2,7 @@ extends RefCounted
 
 const RULES = preload("res://data/demo.tres")
 const Escort = preload("res://escort_run.gd")
+const PaperEnemies = preload("res://paper_enemies.gd")
 const BEAT := 60.0 / 112.0
 const WINDOW := 0.100
 const STEP := 1.0 / 120.0
@@ -30,6 +31,7 @@ class Chain:
 	var contacts: Dictionary = {}
 	var count := 0
 	var transfer := 0.84
+	var damage := 1.0
 
 class Shot:
 	var id := 0
@@ -52,6 +54,8 @@ class Shot:
 	var hits: Dictionary = {}
 	var chain: Chain
 	var damage := 1.0
+	var nearest_first := false
+	var lantern_burst := false
 
 var state: State = State.READY
 var time := 0.0
@@ -151,7 +155,7 @@ func cooldown(index: int) -> float:
 	return data.upgrade_values[0] if index == 2 and levels[index] > 0 else data.cooldown
 
 func spawn(where: Vector2, kind: int) -> Monster:
-	var monster := Monster.new()
+	var monster := _new_monster()
 	_next_id += 1
 	monster.id = _next_id
 	monster.kind = kind
@@ -167,6 +171,9 @@ func spawn(where: Vector2, kind: int) -> Monster:
 	monsters.append(monster)
 	events.append({"kind": "spawn", "position": where, "enemy": kind})
 	return monster
+
+func _new_monster() -> Monster:
+	return Monster.new()
 
 func cast(direction: Vector2, fraction := 0.0) -> Shot:
 	var stamp := time + fraction
@@ -201,7 +208,7 @@ func _timed_shot(direction: Vector2, stamp: float, fraction: float) -> Shot:
 
 func _make_shot(index: int, start: Vector2, direction: Vector2, timed: bool, ensemble: bool) -> Shot:
 	var data := instrument(index)
-	var shot := Shot.new()
+	var shot := _new_shot()
 	_next_shot_id += 1
 	shot.id = _next_shot_id
 	shot.instrument = index
@@ -219,17 +226,35 @@ func _make_shot(index: int, start: Vector2, direction: Vector2, timed: bool, ens
 	shot.chain = Chain.new()
 	if index == 1 and levels[1] > 0:
 		shot.chain.transfer = data.upgrade_values[0]
+	if escort != null:
+		shot.damage = 3.0 if ensemble else 2.0 if timed else 1.0
+		shot.chain.damage = shot.damage
 	return shot
+
+func _lantern_burst(at: Vector2) -> Shot:
+	var blast := _make_shot(2, at, Vector2.RIGHT, false, false)
+	blast.lantern_burst = true
+	blast.range_px = PaperEnemies.LANTERN_RADIUS
+	blast.speed = PaperEnemies.LANTERN_WAVE_SPEED
+	blast.damage = PaperEnemies.LANTERN_DAMAGE
+	blast.force = PaperEnemies.LANTERN_FORCE
+	blast.echo = true
+	blast.chain = null
+	return blast
+
+func _new_shot() -> Shot:
+	return Shot.new()
 
 static func contains(shot: Shot, monster: Monster) -> bool:
 	return reaches(shot, monster.position, monster.radius)
 
 static func reaches(shot: Shot, point: Vector2, radius: float) -> bool:
-	var offset := point - shot.origin
-	if offset.length() > shot.travel + radius:
-		return false
+	return shot.origin.distance_to(point) <= shot.travel + radius and covers_direction(shot, point, radius)
+
+static func covers_direction(shot: Shot, point: Vector2, radius: float) -> bool:
 	if shot.form == "ring":
 		return true
+	var offset := point - shot.origin
 	var along := offset.dot(shot.direction)
 	if along < -radius:
 		return false
@@ -238,9 +263,11 @@ static func reaches(shot: Shot, point: Vector2, radius: float) -> bool:
 	return across <= width * (1.27 if shot.ensemble else 1.0) + radius
 
 func _push(monster: Monster, direction: Vector2, force: float, chain: Chain, tint: Color, shot: Shot = null) -> bool:
-	if escort != null and not escort.can_push(self, monster, shot):
-		return false
 	var heading := direction.normalized()
+	if escort != null:
+		force = escort.hit_force(self, monster, heading, force, chain, shot)
+		if force < 0.0:
+			return false
 	monster.velocity = heading * force * monster.inertia
 	monster.stun = 0.34
 	monster.chain = chain
@@ -266,24 +293,16 @@ func _advance_shots(dt: float) -> void:
 		shots.append(echo)
 		events.append({"kind": "echo", "position": base.origin})
 	for shot in shots:
-		var propagate := shot.age < shot.range_px / shot.speed
-		shot.age += dt
-		shot.travel = minf(shot.range_px, shot.age * shot.speed)
-		if not propagate:
+		if not _advance_shot(shot, dt):
 			continue
-		if escort != null:
-			if shot.instrument == 2 and shot.on_beat and not shot.guarded_traveler and reaches(shot, escort.traveler, 15.0):
-				shot.guarded_traveler = true
-				escort.shield(self)
-			var owner := escort.knot_owner
-			if owner != 0 and not shot.hits.has(-owner) and reaches(shot, escort.knot, 15.0):
-				shot.hits[-owner] = true
-				escort.hit_knot(self)
+		if escort != null and shot.instrument == 2 and shot.on_beat and not shot.guarded_traveler and reaches(shot, escort.traveler, 15.0):
+			shot.guarded_traveler = true
+			escort.shield(self)
 		var targets: Array[Monster] = []
 		for monster in monsters:
 			if monster.health > 0.0 and not shot.hits.has(monster.id) and contains(shot, monster):
 				targets.append(monster)
-		if shot.instrument == 0 and levels[0] > 0 and targets.size() > 1:
+		if (shot.nearest_first or (shot.instrument == 0 and levels[0] > 0)) and targets.size() > 1:
 			targets.sort_custom(func(a: Monster, b: Monster) -> bool:
 				var distance_a := a.position.distance_squared_to(shot.origin)
 				var distance_b := b.position.distance_squared_to(shot.origin)
@@ -300,6 +319,12 @@ func _advance_shots(dt: float) -> void:
 	for index in range(shots.size() - 1, -1, -1):
 		if shots[index].age > shots[index].range_px / shots[index].speed + 0.18:
 			shots.remove_at(index)
+
+func _advance_shot(shot: Shot, dt: float) -> bool:
+	var propagate := shot.age < shot.range_px / shot.speed
+	shot.age += dt
+	shot.travel = minf(shot.range_px, shot.age * shot.speed)
+	return propagate
 
 func _advance_monsters(dt: float) -> void:
 	_move_monsters(dt, LAMP)
@@ -329,19 +354,22 @@ func _advance_monsters(dt: float) -> void:
 func _move_monsters(dt: float, target: Vector2) -> void:
 	for monster in monsters:
 		monster.stun = maxf(0.0, monster.stun - dt)
-		var walk := Vector2.ZERO
-		if escort != null:
-			walk = escort.walk(self, monster)
-		elif monster.stun <= 0.0 and monster.health > 0.0:
-			walk = monster.position.direction_to(target) * monster.speed
+		var walk := _monster_walk(monster, target, dt)
 		var next_position := monster.position + (monster.velocity + walk) * dt
 		monster.position = escort.threat_motion(monster, next_position) if escort != null else next_position
 		monster.velocity *= exp(-2.95 * dt)
 
+func _monster_walk(monster: Monster, target: Vector2, _dt: float) -> Vector2:
+	if escort != null:
+		return escort.walk(self, monster, _dt)
+	if monster.stun <= 0.0 and monster.health > 0.0:
+		return monster.position.direction_to(target) * monster.speed
+	return Vector2.ZERO
+
 func _resolve_chain_hits() -> void:
 	for leader in monsters:
 		var speed := leader.velocity.length()
-		if speed < 185.0 or leader.chain == null:
+		if speed < PaperEnemies.CARRY_SPEED or leader.chain == null:
 			continue
 		for other in monsters:
 			if other == leader or other.health <= 0.0 or leader.chain.contacts.has(other.id):

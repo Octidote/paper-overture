@@ -21,6 +21,25 @@ func _verify() -> void:
 	var stage := _new_stage(path)
 	await process_frame
 	_click(_button(stage.cover_copy, "无尽模式"))
+	_check(stage._choosing_starter and stage.endless == null and stage._starter_index == 1,
+		"Opening the picker previews the suona without starting the clock")
+	await _frame("starter")
+	_key(KEY_1)
+	_check(stage._starter_index == 0 and stage.endless == null, "Shortcut selects pipa without committing")
+	_check(is_zero_approx(stage._starter_preview.age), "A change plays the range animation")
+	if capture:
+		await _frame("starter-pipa")
+	_key(KEY_3)
+	_check(stage._starter_index == 2 and stage._starter_preview.instrument_index == 2
+		and stage._starter_cooldown.text.contains("1.04") and stage._starter_branches.text.contains("行钟"),
+		"The bell preview shows the configured stats and both branch names")
+	if capture:
+		await _frame("starter-bells")
+	stage._starter_preview._process(0.65)
+	_check(not stage._starter_preview.is_processing() and stage.model.time == 0.0 and not stage.drum.playing,
+		"The silent demonstration settles without advancing combat")
+	_key(KEY_2)
+	_click(_button(stage.cover_copy, "开始无尽"))
 	var run := stage.endless
 	if run == null:
 		_check(false, "Title button opens the endless map")
@@ -67,17 +86,26 @@ func _verify() -> void:
 	_check(run.notes == 1, "Holding the mouse across a cooldown does not fire again")
 	_check(run.clears == 1 and run.drops.size() == 1 and run.drops[0].value == 1, "Defeating a paper demon produces experience")
 	run.position = run.drops[0].position
-	run._drop(run.position, 16)
+	var first_cost := run.needed()
+	var second_cost := first_cost + 3
+	var total_xp := first_cost + second_cost + 4
+	run._drop(run.position, total_xp - 1)
 	run.spawn(run.position + Vector2(300, 100), 2)
 	stage._process(0.03)
 	var phase := run.phase
 	var survivor := run.monsters[0].position
-	_check(run.state == Model.State.CHOOSE and stage.cover.visible and run.experience == 17, "Picking up enough experience opens the card chooser")
+	_check(run.state == Model.State.CHOOSE and stage.cover.visible and run.experience == total_xp,
+		"Picking up enough experience opens the card chooser")
 	stage._process(0.9)
 	_check(run.phase == phase and run.monsters[0].position == survivor, "Upgrade choice freezes enemies and the beat")
 	await _frame("upgrade")
+	_key(KEY_2)
+	_check(stage._branch_picker == 1 and run.experience == total_xp and run.level == 1, "Looking at a branch spends nothing")
+	await _frame("branch")
+	_key(KEY_ESCAPE)
+	_check(stage._branch_picker < 0 and run.experience == total_xp and run.phase == phase, "Returning to the three cards restores the choice")
 	_key(KEY_1)
-	_check(run.unlocked[0] == 1 and run.level == 2 and run.experience == 12 and run.state == Model.State.CHOOSE,
+	_check(run.unlocked[0] == 1 and run.level == 2 and run.experience == second_cost + 4 and run.state == Model.State.CHOOSE,
 		"Extra experience carries across one choice and opens the earned follow-up")
 	_key(KEY_3)
 	_check(run.unlocked == PackedByteArray([1, 1, 1]) and run.experience == 4 and run.state == Model.State.FIGHT
@@ -134,8 +162,13 @@ func _verify() -> void:
 	await _frame("result")
 	var best := stage.best_survival
 	_click(_button(stage.cover_copy, "再来一局"))
+	_check(stage._choosing_starter and stage.endless == null and stage._starter_index == 1,
+		"Replay remembers the starting instrument, even after equipping another during the run")
+	_key(KEY_1)
+	_key(KEY_ENTER)
 	_check(stage.endless != run and stage.endless.position == Run.START and stage.endless.level == 1
-		and stage.endless.drops.is_empty() and stage.best_survival == best, "Restart resets the map and preserves the record")
+		and stage.endless.unlocked == PackedByteArray([1, 0, 0]) and stage.endless.drops.is_empty()
+		and stage.best_survival == best, "Restart starts with the new instrument and preserves the record")
 	stage.free()
 	await process_frame
 	var reopened := _new_stage(path)
@@ -151,7 +184,7 @@ func _pressure() -> void:
 	var run := Run.new()
 	run._random.seed = 812
 	run.begin(false)
-	for elapsed: float in [0.35, 30.0, 60.0, 180.0]:
+	for elapsed: float in [0.35, 30.0, 60.0, 85.0]:
 		run.survival = elapsed
 		run.monsters.clear()
 		run._batch = 0
@@ -164,7 +197,7 @@ func _pressure() -> void:
 			sides[0 if at.x < window.position.x else 1 if at.x > window.end.x else 2 if at.y < window.position.y else 3] = true
 		_check(run.monsters.any(func(enemy: Model.Monster) -> bool: return enemy.kind == 1) == (elapsed >= 30.0), "Paper birds enter after 30 seconds")
 		_check(run.monsters.any(func(enemy: Model.Monster) -> bool: return enemy.kind == 2) == (elapsed >= 60.0), "Heavy enemies enter after 60 seconds")
-		_check(sides.size() == (2 if elapsed >= 90.0 else 1), "Late crowds flank from two sides")
+		_check(sides.size() == 1, "Early enemies enter in groups from one side")
 	run.monsters.clear()
 	var leader := run.spawn(Run.START + Vector2(30, 0), 0)
 	var second := run.spawn(leader.position + Vector2(17, 0), 2)
@@ -212,6 +245,7 @@ func _capacity() -> void:
 	run.survival = 390.0
 	for index in range(100):
 		run._spawn_group()
+		run.survival = run._spawn_at
 	_check(run.monsters.size() == Run.MAX_ENEMIES, "The late spawn queue respects the live enemy cap")
 	run.position = Vector2(45, 45)
 	run.monsters.clear()
@@ -239,8 +273,10 @@ func _manual_timing() -> void:
 	var normal := run.cast(Vector2.RIGHT)
 	_check(normal != null and not normal.on_beat and normal.damage == 1.0, "An off-beat press still attacks")
 	run.unlocked[2] = 1
-	run.levels[2] = 2
-	run.levels[1] = 2
+	run.ranks[2] = 2
+	run.branches[2] = 0
+	run.ranks[1] = 2
+	run.branches[1] = 0
 	run.experience = run.needed()
 	run.state = Model.State.CHOOSE
 	_check(run.choose(1) and is_equal_approx(run.cooldown(1), 0.48 * 0.92),
@@ -249,45 +285,68 @@ func _manual_timing() -> void:
 	run.phase = roundf(run.phase / Model.BEAT) * Model.BEAT
 	run.equipped = 2
 	var bells := run.cast(Vector2.RIGHT)
-	_check(bells != null and bells.on_beat and is_equal_approx(run.cooldown(2), 0.77 * 0.92),
-		"Bells keep their upgraded cooldown and accept a timed manual shot")
-	run.tick(0.5)
+	_check(bells != null and bells.on_beat and is_equal_approx(run.cooldown(2), 1.04 * 0.92),
+		"Bells keep their own base cooldown and accept a timed manual shot")
+	run.tick(Model.BEAT)
 	_check(run.events.any(func(event: Dictionary) -> bool: return event.kind == "echo"),
 		"A manually timed bell strike creates its earned echo")
 
 func _long_run() -> void:
+	for route_branch in range(2):
+		_stress_build(route_branch)
+
+func _stress_build(route_branch: int) -> void:
 	var run := Run.new()
 	run._random.seed = 120
 	run.safe_until = INF
 	run.begin(false)
+	for index in range(3):
+		run.unlocked[index] = 1
+		run.branches[index] = route_branch
+		run.ranks[index] = 2
 	var route := [Vector2(670, 750), Vector2(940, 2070), Vector2(2970, 1900), Vector2(2800, 640)]
 	var point := 0
 	var peak := 0
+	var peak_waves := 0
+	var played := [0, 0, 0]
 	for tick in range(ceil(215.0 / Model.STEP)):
 		if run.position.distance_to(route[point]) < 14.0:
 			point = (point + 1) % route.size()
+		run.equipped = floori(run.survival / 6.0) % 3
+		var move := run.position.direction_to(route[point])
 		if tick % 6 == 0 and Model.beat_near(run.phase):
+			var reach: float = [300.0, 190.0, 105.0][run.equipped]
 			for monster in run.monsters:
-				if monster.health > 0 and run.position.distance_to(monster.position) <= 193.0:
-					run.cast(run.position.direction_to(monster.position))
+				if monster.health > 0 and run.position.distance_to(monster.position) <= reach:
+					if run.cast_moving(run.position.direction_to(monster.position), 0.0, move) != null:
+						played[run.equipped] += 1
 					break
-		run.tick(Model.STEP, run.position.direction_to(route[point]))
+		run.tick(Model.STEP, move)
 		if run.state == Model.State.CHOOSE:
 			run.choose(run.choices % 3)
 		peak = maxi(peak, run.monsters.size())
+		peak_waves = maxi(peak_waves, run.shots.size())
 	_check(run.survival >= 214.0 and peak <= Run.MAX_ENEMIES and run.drops.size() <= Run.MAX_DROPS,
 		"Fixed-step battle and drops stay bounded over a long run")
-	print("Endless long run: ", snappedf(run.survival, 0.1), " seconds, peak ", peak, ", ", run.clears, " defeated")
+	_check(peak_waves <= 16 and played.all(func(count: int) -> bool: return count > 1),
+		"The three equipped branches produce bounded waves over a long run")
+	print("Endless long run ", route_branch + 1, ": ", snappedf(run.survival, 0.1), " seconds, ",
+		peak, " enemies, ", peak_waves, " waves at peak, ", played, " casts")
 
 func _first_build() -> void:
-	var run := Run.new()
+	for instrument in range(3):
+		_try_opening(instrument)
+
+func _try_opening(instrument: int) -> void:
+	var run := Run.new(instrument)
 	run._random.seed = 716
 	run.begin()
-	for tick in range(ceili(92.0 / Model.STEP)):
-		if run.state == Model.State.LOST or run.level >= 3:
+	for tick in range(ceili(37.5 / Model.STEP)):
+		if run.state == Model.State.LOST or run.level >= 2:
 			break
 		if run.state == Model.State.CHOOSE:
-			run.choose(0 if run.level == 1 else 2)
+			_check(run.choose_branch(instrument, 0), "The first upgrade can take the starting instrument's branch")
+			break
 		var closest: Model.Monster
 		var distance := INF
 		for monster in run.monsters:
@@ -298,8 +357,9 @@ func _first_build() -> void:
 		var move := Vector2.ZERO
 		if closest != null:
 			var toward := run.position.direction_to(closest.position)
-			move = toward if distance > 120.0 * 120.0 else (-toward if distance < 56.0 * 56.0 else Vector2.ZERO)
-			if distance < 190.0 * 190.0 and Model.beat_near(run.phase):
+			var reach: float = [310.0, 190.0, 125.0][instrument]
+			move = -toward if distance < 56.0 * 56.0 else Vector2.ZERO
+			if distance < reach * reach and Model.beat_near(run.phase):
 				run.cast(toward)
 		var drop_at := INF
 		for drop in run.drops:
@@ -308,9 +368,10 @@ func _first_build() -> void:
 				drop_at = span
 				move = run.position.direction_to(drop.position)
 		run.tick(Model.STEP, move)
-	_check(run.level >= 3 and run.stamina > 0 and run.unlocked == PackedByteArray([1, 1, 1]),
-		"An ordinary opening can unlock all three instruments through combat and pickups")
-	print("Endless opening: ", snappedf(run.survival, 0.1), " seconds to level ", run.level, ", ", run.stamina, " stamina left")
+	_check(run.level == 2 and run.ranks[instrument] == 1 and run.survival >= 15.0 and run.survival <= 35.0,
+		"Opening %d reaches its first branch between 15 and 35 seconds" % instrument)
+	print("Endless opening ", run.instrument(instrument).title, ": ", snappedf(run.survival, 0.1),
+		" seconds to level ", run.level, ", ", run.stamina, " stamina left")
 
 func _new_stage(record: String) -> Stage:
 	var stage := Scene.instantiate() as Stage

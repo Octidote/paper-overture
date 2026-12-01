@@ -11,7 +11,6 @@ const SIZE := Vector2(1250, 780)
 const PINE := Rect2(16, 6, 701, 486)
 const SHRUB := Rect2(9, 611, 708, 354)
 const GOLD := Color("#f8ca80")
-const DANGER := Color("#f08b66")
 const CASE_CLASP := Vector2(0, 46)
 
 var _canvas: Node2D
@@ -349,86 +348,20 @@ static func draw_case(canvas: Node2D, handle: Vector2, size: float, swing := 0.0
 	canvas.draw_circle(CASE_CLASP, 2.6, Color("#3c291e") * tint, true, -1, true)
 	canvas.draw_set_transform(Vector2.ZERO)
 
-func warnings(escort: Escort, time: float) -> void:
-	for threat in escort.threats.values():
-		if threat.motion not in [Escort.Motion.WARN, Escort.Motion.ATTACK]:
-			continue
-		var end: Vector2 = _view.to_screen(threat.target)
-		if threat.kind == Escort.Kind.CROW:
-			_oval(end, 45, Color(DANGER, 0.16), DANGER)
-		elif threat.kind == Escort.Kind.BADGER:
-			var start: Vector2 = _view.to_screen(threat.start)
-			_canvas.draw_line(start, end, Color(DANGER, 0.20), 36.0, true)
-			_canvas.draw_line(start, end, DANGER, 1.6, true)
-			var forward := start.direction_to(end)
-			_canvas.draw_colored_polygon(PackedVector2Array([end, end - forward * 17.0 + forward.orthogonal() * 7.0,
-				end - forward * 17.0 - forward.orthogonal() * 7.0]), DANGER)
-		elif threat.motion == Escort.Motion.WARN:
-			_oval(end, 22, Color(GOLD, 0.1), Color(GOLD, 0.6))
-	if escort.knot_owner != 0:
-		var knot: Vector2 = _view.to_screen(escort.knot)
-		var a: Vector2 = _view.to_screen(escort.knot - Vector2(0, 74))
-		var b: Vector2 = _view.to_screen(escort.knot + Vector2(0, 74))
-		_canvas.draw_polyline(PackedVector2Array([a, knot + Vector2(-6, -23), knot + Vector2(5, 17), b]), Color("#172b22"), 12.0, true)
-		_canvas.draw_polyline(PackedVector2Array([a, knot + Vector2(-6, -23), knot + Vector2(5, 17), b]), Color("#a3bc72"), 4.6, true)
-		_canvas.draw_circle(knot, 10.0 + sin(time * 7) * 1.5, Color("#d8bf78"), false, 2.8, true)
-		_canvas.draw_circle(knot, 5.5, Color("#ead69b"), true, -1, true)
-
 func _oval(at: Vector2, radius: float, fill: Color, rim: Color) -> void:
 	_canvas.draw_set_transform(at, 0, Vector2(1, 0.78))
 	_canvas.draw_circle(Vector2.ZERO, radius, fill, true, -1, true)
 	_canvas.draw_arc(Vector2.ZERO, radius, 0, TAU, 32, rim, 2.0, true)
 	_canvas.draw_set_transform(Vector2.ZERO)
 
-func crow_at(threat: Escort.Threat, time: float) -> Vector2:
-	var height := 36.0 + sin(time * 16.0 + threat.unit.id) * 5.0
-	if threat.motion == Escort.Motion.ATTACK:
-		height *= clampf((threat.until - time) / 0.16, 0, 1)
-	return _view.to_screen(threat.unit.position) - Vector2(0, height)
-
-func enemy(threat: Escort.Threat, time: float) -> void:
-	var foot: Vector2 = _view.to_screen(threat.unit.position)
-	var eye := Color("#ffdeb2")
-	_oval(foot, 16, Color("#121d1ba4"), Color.TRANSPARENT)
-	var stunned: bool = threat.motion == Escort.Motion.FLEE and threat.unit.stun > 0.0
-	var marked := threat.motion == Escort.Motion.WARN
-	var anchor := crow_at(threat, time) if threat.kind == Escort.Kind.CROW else foot - Vector2(0, 15)
-	var rise := 8.0 * sin(time * 20.0 + threat.unit.id)
-	var turn := 0.18 if stunned else 0.0
-	if threat.kind == Escort.Kind.BADGER and threat.motion == Escort.Motion.ATTACK:
-		turn = _view.to_screen(threat.start).angle_to_point(_view.to_screen(threat.target))
-	_canvas.draw_set_transform(anchor, turn, Vector2.ONE)
-	var shape := PackedVector2Array()
-	var pigment := Color("#d59767")
-	match threat.kind:
-		Escort.Kind.CROW:
-			pigment = Color("#9aa6d0")
-			shape = PackedVector2Array([Vector2(-29, -8 - rise), Vector2(-11, -4), Vector2(-6, -11), Vector2(4, -12),
-				Vector2(13, -5), Vector2(28, -11 - rise), Vector2(21, 3), Vector2(10, 9), Vector2(0, 16), Vector2(-11, 6), Vector2(-24, 3)])
-		Escort.Kind.BADGER:
-			pigment = Color("#ed9a5f")
-			shape = PackedVector2Array([Vector2(-24, 10), Vector2(-21, -6), Vector2(-13, -15), Vector2(8, -16),
-				Vector2(21, -7), Vector2(28, 1), Vector2(16, 11), Vector2(2, 13), Vector2(-12, 9)])
-		Escort.Kind.APE:
-			pigment = Color("#b9ba78")
-			shape = PackedVector2Array([Vector2(-21, 13), Vector2(-26, 1), Vector2(-22, -12), Vector2(-11, -10),
-				Vector2(-8, -21), Vector2(8, -21), Vector2(13, -12), Vector2(22, -13), Vector2(25, 2),
-				Vector2(16, 13), Vector2(7, 19), Vector2(-9, 18)])
-	_canvas.draw_colored_polygon(shape, pigment.lightened(0.28) if stunned else pigment)
+static func draw_badger(canvas: Node2D, marked: bool, stunned: bool) -> void:
+	var shape := PackedVector2Array([Vector2(-24, 10), Vector2(-21, -6), Vector2(-13, -15), Vector2(8, -16),
+		Vector2(21, -7), Vector2(28, 1), Vector2(16, 11), Vector2(2, 13), Vector2(-12, 9)])
+	var pigment := Color("#ed9a5f")
+	canvas.draw_colored_polygon(shape, pigment.lightened(0.28) if stunned else pigment)
 	shape.append(shape[0])
-	_canvas.draw_polyline(shape, GOLD if marked else Color("#392c2a"), 2.4, true)
-	match threat.kind:
-		Escort.Kind.CROW:
-			_canvas.draw_polyline(PackedVector2Array([Vector2(-23, -5 - rise), Vector2(-10, 3), Vector2(0, 7),
-				Vector2(10, 3), Vector2(22, -7 - rise)]), Color("#4d5574"), 2.2, true)
-			_canvas.draw_colored_polygon(PackedVector2Array([Vector2(-4, 4), Vector2(5, 4), Vector2(0, 10)]), GOLD)
-		Escort.Kind.BADGER:
-			_canvas.draw_polyline(PackedVector2Array([Vector2(-14, -10), Vector2(4, -7), Vector2(18, 1)]), Color("#743d31"), 4.0, true)
-			_canvas.draw_circle(Vector2(21, 2), 3.8, Color("#45312a"), true, -1, true)
-		Escort.Kind.APE:
-			for x in [-20, 19]:
-				_canvas.draw_circle(Vector2(x, -5), 4.1, Color("#758153"), false, 2.1, true)
-			_canvas.draw_arc(Vector2(0, 6), 6.0, 0, PI, 14, Color("#6c6746"), 2.0, true)
-	_canvas.draw_line(Vector2(-10, -3), Vector2(-3, -1), Color("#3d2926"), 2.7, true)
-	_canvas.draw_line(Vector2(4, -1), Vector2(11, -4), eye, 2.3, true)
-	_canvas.draw_set_transform(Vector2.ZERO)
+	canvas.draw_polyline(shape, GOLD if marked else Color("#392c2a"), 2.4, true)
+	canvas.draw_polyline(PackedVector2Array([Vector2(-14, -10), Vector2(4, -7), Vector2(18, 1)]), Color("#743d31"), 4.0, true)
+	canvas.draw_circle(Vector2(21, 2), 3.8, Color("#45312a"), true, -1, true)
+	canvas.draw_line(Vector2(-10, -3), Vector2(-3, -1), Color("#3d2926"), 2.7, true)
+	canvas.draw_line(Vector2(4, -1), Vector2(11, -4), Color("#ffdeb2"), 2.3, true)

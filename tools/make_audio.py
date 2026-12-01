@@ -35,6 +35,12 @@ def pluck(time, frequency):
     )
 
 
+def arena_beat(time):
+    beat = time * BPM / 60
+    number = int(beat)
+    return drum((beat - number) * 60 / BPM, number % 4 == 0)
+
+
 def backing(time):
     beat = time * BPM / 60
     number = int(beat)
@@ -228,6 +234,17 @@ def write_finale():
     write_clip("boss-finale", length, lambda t: mix[round(t * RATE)] * gain)
 
 
+def write_endless():
+    write_clip("endless-fuse", 0.31, lambda t: 0.62 * pluck(t, 660 + 930 * t)
+               + 0.12 * sine(1391, t) * math.exp(-t * 11))
+    write_clip("endless-shield", 0.18, lambda t: 0.72 * wood_chain(t)
+               + 0.37 * paper_hit(t) + 0.11 * pluck(t, 196))
+    write_clip("endless-rush", 0.47, lambda t: 0.56 * drum(t, False)
+               + 0.84 * drum(t - 0.21, True) if t >= 0.21 else 0.56 * drum(t, False))
+    write_clip("endless-burst", 0.41, lambda t: 0.92 * drum(t, True)
+               + 0.59 * paper_beat(t) + 0.20 * sine(63, t) * math.exp(-t * 12))
+
+
 def write_clip(name, seconds, source):
     total = round(RATE * seconds)
     samples = array("h")
@@ -248,7 +265,15 @@ if __name__ == "__main__":
     parser.add_argument("--transition-only", action="store_true")
     parser.add_argument("--rehearsal-only", action="store_true")
     parser.add_argument("--finale-only", action="store_true")
+    parser.add_argument("--endless-only", action="store_true")
+    parser.add_argument("--beat-only", action="store_true")
     args = parser.parse_args()
+    if args.beat_only:
+        write_clip("arena-beat", 15.0, arena_beat)
+        raise SystemExit(0)
+    if args.endless_only:
+        write_endless()
+        raise SystemExit(0)
     if args.finale_only:
         write_finale()
         raise SystemExit(0)
@@ -257,6 +282,7 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if not args.impact_only and not args.transition_only:
         write_clip("backing", 15.0, backing)
+        write_clip("arena-beat", 15.0, arena_beat)
         write_clip("pipa", 0.44, pipa)
         write_clip("suona", 0.31, suona)
         write_clip("bells", 0.78, bells)
@@ -269,6 +295,7 @@ if __name__ == "__main__":
         write_clip("paper-beat", 0.148, paper_beat)
         write_clip("wood-chain", 0.085, wood_chain)
         write_clip("chest-drop", 0.205, chest_drop)
+        write_endless()
     if not args.impact_only:
         write_clip("chapter-transition", 3.20, chapter_transition)
         write_clip("chapter-wing", 0.71, chapter_wing)

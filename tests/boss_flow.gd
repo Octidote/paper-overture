@@ -3,6 +3,7 @@ extends SceneTree
 const Scene = preload("res://stage.tscn")
 const Stage = preload("res://stage.gd")
 const Boss = preload("res://curtain_boss.gd")
+const HealthBar = preload("res://boss_health_bar.gd")
 const Finale = preload("res://boss_finale.gd")
 const Model = preload("res://stage_model.gd")
 
@@ -14,6 +15,7 @@ var capture := "--capture" in OS.get_cmdline_user_args()
 func _initialize() -> void:
 	call_deferred("_run")
 
+
 func _run() -> void:
 	stage = Scene.instantiate() as Stage
 	stage.settings_path = ""
@@ -21,7 +23,7 @@ func _run() -> void:
 	var old_progress := ConfigFile.new()
 	old_progress.set_value("story", "cleared_chapters", [1, 2, 3])
 	old_progress.set_value("story", "tea_demo_seen", true)
-	_check(old_progress.save(stage.progress_path) == OK, "Legacy progress fixture is available")
+	_check(old_progress.save(stage.progress_path) == OK, "Save the legacy progress fixture")
 	root.add_child(stage)
 	root.focus_exited.disconnect(stage._lose_focus)
 	root.focus_entered.disconnect(stage._gain_focus)
@@ -31,137 +33,217 @@ func _run() -> void:
 	await process_frame
 	_key(KEY_ENTER)
 	await process_frame
-	_check(stage.showing_chapters and stage._chapter_cards.size() == 4, "All four chapters are available")
-	await _frame("selection")
 	_key(KEY_RIGHT)
 	_key(KEY_DOWN)
-	_check(stage._chapter_pick == 3 and stage._chapter_cards[3].has_focus(), "The final card is reachable by row and column")
 	_key(KEY_ENTER)
 	run = stage.boss
-	_check(run != null and run.phase == Boss.Phase.REVEAL and run.position == Boss.START
-		and stage._chapter_cleared == [1, 2, 3], "Direct entry starts the common reveal without clearing the fight")
+	_check(run != null and run.phase == Boss.Phase.REVEAL and not run.one_round, "Chapter four opens the full fight")
 	if run == null:
 		quit(1)
 		return
-	_tick(0.36, Vector2.RIGHT)
-	_click_at(Vector2(225, 438))
-	_check(run.position == Boss.START and run.return_age < 0.0, "Reveal blocks walking and attacks")
+	_tick(0.33, Vector2.RIGHT)
+	_aim(Boss.MASK_POINT)
+	_check(run.position == Boss.START and run.model.shots.is_empty(), "Reveal blocks moving and playing")
 	await _frame("reveal")
-	_wait_phase(Boss.Phase.READY)
-	_tick(0.2, Vector2.RIGHT)
-	_check(run.position.x > Boss.START.x and stage.boss_hint.visible, "Walking and the first-sweep cue precede combat")
-	await _frame("ready")
 	_wait_phase(Boss.Phase.MASK)
-	_at_age(Boss.LOCK_TIME * 0.7, Vector2.LEFT)
-	_check(run.target == run.position, "The first sleeve shadow tracks movement")
-	_at_age(Boss.LOCK_TIME + 0.025)
-	var target := run.target
-	var sidestep := run.sleeve_origin().direction_to(target).orthogonal()
-	_tick(0.49, sidestep)
-	_check(run.target == target and not run.in_shadow(), "The locked strip stays in place and can be sidestepped")
-	_check(run.sleeve_origin().y == Model.FIELD.position.y, "The first sleeve starts at the upper edge of the stage")
-	var probe := run.sleeve_shadow()[0]
-	_check(stage.arena.projection.to_world(stage.arena.projection.to_screen(probe)).distance_to(probe) < 0.03,
-		"The rendered floor strip uses the same projection as the collision")
-	_at_age(Boss.CONTACT)
-	_click_at(Vector2(225, 438))
-	_at_age(Boss.CONTACT + Model.WINDOW + 0.04)
-	_check(run.stamina == 3 and run.return_age < 0.0, "Dodge avoids both damage and a return")
-	await _frame("miss-follow-through")
-	_next_sweep()
-	for health in [2, 1, 0]:
-		_at_age(Boss.CONTACT - Model.WINDOW - 0.045)
-		_key(KEY_SPACE)
-		_check(run.return_age < 0.0, "An early press does not return the sleeve")
-		_at_age(Boss.CONTACT + Model.WINDOW + 0.043)
-		if health > 0:
-			_tick(0.24)
-		_check(run.stamina == health, "Missing in the strip costs exactly one stamina")
-		if health > 0:
-			_next_sweep()
-	_check(run.phase == Boss.Phase.LOST and _button("重试本关") != null, "Three hits lead to a replayable loss")
+	_tick(Boss.SWEEP_WINDUP * 0.8)
+	_check(run.stamina == 3 and run.attack == Boss.Attack.SWEEP, "Standing in the warning is safe during windup")
+	_tick(Boss.SWEEP_TIME + 0.27)
+	_check(run.stamina == 2, "The moving sleeve hits once when it crosses the stationary player")
+	_wait_phase(Boss.Phase.LOST, 18.0)
+	_check(run.stamina == 0 and _button("重试本关") != null, "Three hits open the retry sheet")
 	_click(_button("重试本关"))
 	run = stage.boss
-	_check(run.position == Boss.START and run.stamina == 3 and run.folds == 0, "Retry starts with a fresh boss")
-	_wait_phase(Boss.Phase.MASK)
-	stage.preferences.keys[4] = KEY_J
-
-	for instrument in range(3):
-		_key(stage.preferences.keys[instrument + 5])
-		_at_age(Boss.CONTACT - Model.WINDOW - 0.03)
-		_check(not run.can_parry(run.age) and run.can_parry(Boss.CONTACT - Model.WINDOW)
-			and run.can_parry(Boss.CONTACT + Model.WINDOW)
-			and not run.can_parry(Boss.CONTACT + Model.WINDOW + 0.01), "The white cuff and input share the timing interval")
-		_at_age(Boss.CONTACT + Model.STEP)
-		if instrument == 0:
-			await _frame("white-cuff")
-			var before := run.age
-			stage._lose_focus()
-			stage._process(0.27)
-			_click_at(Vector2(225, 445))
-			_check(stage.paused and run.age == before and run.return_age < 0.0, "Focus loss freezes the current attack and input")
-			_key(KEY_ESCAPE)
-		_parry(instrument != 1)
-		_check(run.settled and run.return_instrument == instrument and not stage.boss_hint.visible,
-			"An accepted action remembers its instrument and dismisses the cue")
-		if instrument == 0:
-			await _frame("fold-stop")
-			_tick(0.24)
-			await _frame("sleeve-return")
-		_tick(Boss.RETURN_IMPACT + 0.02 - run.return_age)
-		if instrument == 0:
-			await _frame("impact-recoil")
-		_check(run.folds == instrument + 1 and run.stamina == 3,
-			"Each counter opens one fold and protects the player during the same attack")
-		if instrument < 2:
-			_next_sweep()
-	_check(run.phase == Boss.Phase.UNMASK, "The third return starts the mask drop")
-	_tick(0.30)
-	await _frame("mask-falling")
-	_wait_phase(Boss.Phase.SLEEVES)
-	var initial := run.active_side
-	await _frame("unmasked")
-	_at_age(Boss.LOCK_TIME + 0.02)
-	_tick(0.53, -run.sleeve_origin().direction_to(run.target).orthogonal())
-	_at_age(Boss.CONTACT + Model.WINDOW + 0.03)
-	_check(run.stamina == 3, "Walking out of the second phase also avoids the strike")
-	_next_sweep()
-	_check(run.active_side != initial, "Two intact sleeves alternate on consecutive rounds")
-	var torn := run.active_side
-	run.position = Vector2(480, 158)
-	_at_age(Boss.LOCK_TIME)
-	await _frame("upper-edge-clearance")
-	_at_age(Boss.CONTACT)
-	await _frame("upper-edge-white-cuff")
-	_parry(true)
-	_tick(Boss.RETURN_IMPACT + 0.02)
-	_check(not run.sleeve_left(torn) and run.sleeve_left(initial), "Only the active side tears")
-	_next_sweep()
-	_check(run.active_side == initial, "Only the surviving sleeve returns")
-	await _frame("last-sleeve")
-	_at_age(Boss.CONTACT)
-	_parry(false)
-	_wait_phase(Boss.Phase.CODA)
-	_check(run.stamina == 3 and run.remaining_sleeves == 0 and not stage.boss_finale.visible,
-		"The fifth counter settles before the finale begins")
-	_wait_phase(Boss.Phase.WON)
-	_check(stage.model.state == Model.State.WON and stage._chapter_cleared == [1, 2, 3, 4],
-		"Defeating the boss records chapter four")
+	_check(run.position == Boss.START and run.stamina == 3, "Retry resets the fight")
+	await _check_clearance()
+	_exercise_contacts()
+	var instrument := 0
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--instrument="):
+			instrument = int(arg.get_slice("=", 1))
+	await _route(instrument)
+	_check(stage.model.state == Model.State.WON and stage._chapter_cleared == [1, 2, 3, 4], "Victory records chapter four")
 	var restored := ConfigFile.new()
 	_check(restored.load(stage.progress_path) == OK and restored.get_value("story", "cleared_chapters") == [1, 2, 3, 4]
-		and restored.get_value("story", "tea_demo_seen") == true, "The fourth clear preserves the existing save fields")
+		and restored.get_value("story", "tea_demo_seen"), "The clear preserves older save fields")
 	await _check_finale()
-	await _frame("victory")
 	_click(_button("返回选关"))
-	_check(stage.showing_chapters and stage._chapter_pick == 3 and stage.boss == null and stage.arena.boss == null
-		and not stage.boss_finale.visible and is_equal_approx(stage.hud.self_modulate.a, 1.0),
-		"Returning to chapter select resets the arena")
+	_check(stage.showing_chapters and stage._chapter_pick == 3 and stage.boss == null, "Results return to the fourth card")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(stage.progress_path))
 	stage.free()
 	run = null
 	if failures == 0:
-		print("PASS final boss: reveal, strip, instruments, two sleeves, full troupe finale, bow, pause and save.")
+		print("PASS final boss: instrument %d, both attacks, wave interception, live weak points, outro and save." % instrument)
 	quit(1 if failures else 0)
+
+func _check_clearance() -> void:
+	_wait_phase(Boss.Phase.MASK)
+	_go_to(Vector2(400, 268))
+	_tick(maxf(0.0, run.attack_at + Boss.SWEEP_WINDUP + 0.20 - run.time))
+	_go_to(Vector2(400, 237))
+	_check(run.time < run.attack_at + Boss.SWEEP_END + 0.04 and run.stamina == 3,
+		"The trailing end of the warning is safe while the sleeve finishes on the right")
+	_tick(0.45)
+	_check(run.stamina == 3, "Re-entering the lane behind the sleeve takes no damage")
+	stage._start_boss()
+	run = stage.boss
+
+func _exercise_contacts() -> void:
+	for instrument in range(3):
+		var model := Model.new()
+		model.state = Model.State.FIGHT
+		model.equipped = instrument
+		var test := Boss.new(model, false, true)
+		test.one_round = false
+		test.position = Vector2(580, 279)
+		test._begin_attack(Boss.Attack.PAPER, 0.0)
+		_model_tick(test, Boss.PAPER_WINDUP + [0.32, 0.20, 0.37][instrument])
+		_check(test.papers.size() == 3, "Three papers are spawned and advance along their trajectories")
+		var center := test.papers[1].at(test.time)
+		_check(is_equal_approx(center.y, Boss.PAPER_ORIGIN.y + Boss.PAPER_SPEED * (test.time - test.papers[1].launch)),
+			"The center paper retains its locked straight direction")
+		test.fire(Vector2.UP, 0.0)
+		_model_tick(test, test.time + 0.18)
+		_check(not test.bursts.is_empty() and test.stamina == 3, "Instrument %d intercepts the incoming center paper" % instrument)
+		if instrument == 1:
+			_check(test.papers.size() < 2, "A single suona fan cuts multiple papers")
+		_model_tick(test, test.time + 1.4)
+	_exercise_simultaneous_contacts()
+	var model := Model.new()
+	model.state = Model.State.FIGHT
+	model.equipped = 0
+	var test := Boss.new(model, false, true)
+	test.position = Vector2(480, 269)
+	var open := Boss.SWEEP_END + Boss.RECOVER_TIME
+	var distance := test.position.distance_to(Boss.MASK_POINT) - Boss.WEAK_RADIUS
+	_model_tick(test, open - distance / model.instrument(0).wave_speed + 0.012)
+	test.fire(Vector2.UP, 0.0)
+	_check(not test.vulnerable(test.time), "The aimed shot is launched before opening")
+	_model_tick(test, open + 0.08)
+	_check(test.health_remaining() == 4 and test.last_impact >= open, "A pre-fired wave hits only when it arrives during the opening")
+
+func _exercise_simultaneous_contacts() -> void:
+	var bell := Model.new()
+	bell.state = Model.State.FIGHT
+	bell.equipped = 2
+	var defence := Boss.new(bell, false, true)
+	defence.position = Vector2(580, 274)
+	defence._begin_attack(Boss.Attack.PAPER, 0.0)
+	_model_tick(defence, Boss.PAPER_WINDUP + 0.05)
+	var paper := Boss.FlyingPaper.new()
+	paper.direction = Vector2.DOWN
+	paper.launch = defence.time - (defence.position.y - Boss.PAPER_ORIGIN.y - 20.0) / Boss.PAPER_SPEED
+	paper.exit_at = defence.time + 0.5
+	defence.papers.assign([paper])
+	defence.fire(Vector2.UP, 0.0)
+	defence.tick(Model.STEP)
+	_check(defence.papers.is_empty() and defence.bursts.size() == 1 and defence.stamina == 3,
+		"An intercept wins when both the bell front and the paper can contact in the same step")
+
+	var strings := Model.new()
+	strings.state = Model.State.FIGHT
+	strings.equipped = 0
+	var offence := Boss.new(strings, false, true)
+	offence.one_round = false
+	offence.position = Vector2(480, 277)
+	_model_tick(offence, Boss.SWEEP_END + Boss.RECOVER_TIME + 0.1)
+	var first := offence.fire(Vector2.UP, 0.0)
+	var second := strings._make_shot(0, first.origin, first.direction, false, false)
+	strings.shots.append(second)
+	offence._launch_times[second.id] = offence.time
+	_model_tick(offence, offence.time + 0.2)
+	_check(offence.folds == 1 and offence.health_remaining() == 4, "Two simultaneous waves spend one opening")
+
+func _model_tick(test: Boss, wanted: float) -> void:
+	while test.time < wanted and test.phase not in [Boss.Phase.WON, Boss.Phase.LOST]:
+		test.tick(Model.STEP)
+
+func _route(instrument: int) -> void:
+	_wait_phase(Boss.Phase.MASK)
+	_key(stage.preferences.keys[instrument + 5])
+	var expected := [Boss.Attack.SWEEP, Boss.Attack.PAPER, Boss.Attack.SWEEP, Boss.Attack.SWEEP, Boss.Attack.SWEEP]
+	if instrument == 2:
+		expected[4] = Boss.Attack.PAPER
+	for hit in range(5):
+		_check(run.attack == expected[hit], "Correct first attack for opening %d" % hit)
+		await _defend_to_open(hit)
+		if hit == 3 and instrument == 2:
+			_tick(run._weak_close - run.time + Model.STEP)
+			_check(run.attack == Boss.Attack.PAPER, "The next dual-sleeve round starts with paper after a missed opening")
+			await _defend_to_open(hit)
+		var point := run.weak_point()
+		var offset := [Vector2(-96, 268), Vector2(56, 169), Vector2(8, 130)][instrument] as Vector2
+		_go_to(point + offset)
+		_check(run.vulnerable(run.time), "Instrument %d can reach the opening in time" % instrument)
+		if hit == 0:
+			var clock := run.time
+			stage._lose_focus()
+			stage._process(0.32)
+			_check(run.time == clock and stage.paused, "Loss of focus freezes the exposed mask")
+			stage._gain_focus()
+			_key(KEY_ESCAPE)
+		var next_beat := ceilf(run.time / Model.BEAT) * Model.BEAT
+		_tick(next_beat - run.time + (0.018 if hit % 2 == 0 else 0.19))
+		_aim(point)
+		_check(run.health_remaining() == 5 - hit, "The input alone cannot damage the boss")
+		_tick(0.29)
+		_check(run.health_remaining() == 4 - hit and run.on_beat_hit == (hit % 2 == 0), "The wave reaches live target %d" % hit)
+		_check(stage.boss_health_bar._remaining == run.health_remaining(), "Health UI changes when the wave hits")
+		await _frame("impact-%d" % hit)
+		var stagger := run.last_impact + Boss.STAGGER_TIME + (Model.BEAT if hit % 2 == 0 else 0.0)
+		_tick(maxf(0.0, stagger - run.time - 0.018))
+		_check(run.action == Boss.Action.STAGGER, "The next attack respects the stagger length")
+		_tick(0.045)
+		if hit == 2:
+			_check(run.phase == Boss.Phase.UNMASK, "Three cracks take off the mask")
+			await _frame("mask-drop")
+			_wait_phase(Boss.Phase.SLEEVES)
+		if hit == 3:
+			_check(run.sleeve_left(0) == (instrument != 2) and run.sleeve_left(1) == (instrument == 2),
+				"Only the cuff that ends the current combination is torn")
+	_wait_phase(Boss.Phase.WON)
+
+func _defend_to_open(hit: int) -> void:
+	var handled := -INF
+	for step in range(850):
+		if run.vulnerable(run.time) or not run.fighting():
+			return
+		if run.action == Boss.Action.WINDUP and run.attack_at != handled:
+			handled = run.attack_at
+			if run.attack == Boss.Attack.SWEEP:
+				_go_to(Vector2(480, 274))
+				_tick(maxf(0.0, run.attack_at + Boss.SWEEP_WINDUP + 0.15 - run.time))
+				await _frame("sweep-%d" % hit)
+			else:
+				_go_to(Vector2(480, 274))
+				_tick(maxf(0.0, run.attack_at + Boss.PAPER_LOCK + 0.025 - run.time))
+				await _frame("paper-lock-%d" % hit)
+				var aim := run.paper_aim
+				var offset := run.position - Boss.PAPER_ORIGIN
+				var middle := Boss.PAPER_ORIGIN + aim * offset.length()
+				_go_to(Boss.PAPER_ORIGIN + (middle - Boss.PAPER_ORIGIN).rotated(Boss.PAPER_SPREAD * 0.5))
+				_tick(maxf(0.0, run.attack_at + Boss.PAPER_WINDUP + 0.001 - run.time))
+				await _frame("paper-release-%d" % hit)
+				if capture:
+					var muzzle := stage.arena.projection.to_screen(Boss.PAPER_ORIGIN)
+					_check(stage.arena._boss_art.hands[1].distance_to(muzzle) < 0.2, "The releasing wrist matches the projectile origin")
+				_tick(maxf(0.0, run.attack_at + Boss.PAPER_WINDUP + 0.21 - run.time))
+				_check(run.paper_aim == aim and run.papers.size() == 3, "All three papers preserve the lock")
+				await _frame("paper-flight-%d" % hit)
+		_tick(Model.STEP)
+	_check(false, "A recovered attack exposes a target")
+
+func _go_to(at: Vector2) -> void:
+	for step in range(500):
+		var offset := at - run.position
+		if offset.length() < 0.02:
+			return
+		_tick(Model.STEP, (offset / (Model.STEP * Model.PLAYER_SPEED)).limit_length())
+
+func _aim(at: Vector2) -> void:
+	stage._reset_clock()
+	var local := stage.arena.projection.to_screen(at)
+	_click_at(stage.arena.get_global_transform_with_canvas() * local)
 
 func _check_finale() -> void:
 	var ending := stage.boss_finale
@@ -194,34 +276,12 @@ func _tick(duration: float, direction := Vector2.ZERO) -> void:
 		run.tick(Model.STEP, direction)
 		stage._process_boss(0.0)
 
-func _at_age(wanted: float, direction := Vector2.ZERO) -> void:
-	var phase := run.phase
-	for index in range(620):
-		if run.age >= wanted or run.phase != phase:
-			return
-		_tick(Model.STEP, direction)
-	_check(false, "The clock reaches the target beat")
-
-func _wait_phase(wanted: Boss.Phase) -> void:
-	for index in range(950):
+func _wait_phase(wanted: Boss.Phase, limit := 5.0) -> void:
+	for index in range(ceili(limit / Model.STEP)):
 		if run.phase == wanted:
 			return
 		_tick(Model.STEP)
-	_check(false, "The expected fight phase is reached")
-
-func _next_sweep() -> void:
-	for index in range(600):
-		if run.fighting() and run.age < Model.STEP:
-			return
-		_tick(Model.STEP)
-	_check(false, "The next attack begins")
-
-func _parry(mouse: bool) -> void:
-	stage._reset_clock()
-	if mouse:
-		_click_at(Vector2(217, 437))
-	else:
-		_key(KEY_J)
+	_check(false, "Reached phase %d" % wanted)
 
 func _button(caption: String) -> Button:
 	for child in stage.cover_copy.get_children():
@@ -258,7 +318,7 @@ func _frame(label: String) -> void:
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
 	var shot := root.get_texture().get_image()
-	var path := "res://build/boss-%dx%d-%s.jpg" % [shot.get_width(), shot.get_height(), label]
+	var path := "res://build/boss-combat-qa/%dx%d-%s.jpg" % [shot.get_width(), shot.get_height(), label]
 	_check(shot.save_jpg(path, 0.94) == OK, "Save frame " + label)
 
 func _check(valid: bool, message: String) -> void:

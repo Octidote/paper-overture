@@ -153,6 +153,8 @@ func _run() -> void:
 	_check(stage.arena.position == Stage.STAGE_AT and stage.arena.scale == Vector2.ONE * Stage.STAGE_SCALE
 		and stage.arena.lamp_light == 1.0, "Returning restores the normal camera and lamp lighting")
 	_click(_button("无尽模式"))
+	_key(KEY_2)
+	_key(KEY_ENTER)
 	_check(stage.mode == Stage.Mode.ENDLESS and stage.endless != null, "Mouse opens the independent endless map")
 	await create_timer(0.12).timeout
 	stage._pause()

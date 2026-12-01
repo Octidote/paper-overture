@@ -105,11 +105,22 @@ func _check_chapter() -> void:
 		_check(final_fight.phase == Boss.Phase.READY, "The first sweep waits the full two beats after confirmation")
 		stage._process_boss(Model.STEP)
 		_check(final_fight.phase == Boss.Phase.MASK, "The first sweep begins after the two-beat count-in")
-		for index in range(4400):
-			if final_fight.can_parry(final_fight.age):
+		_key(stage.preferences.keys[5])
+		var dodge_at := -INF
+		var stand := Vector2(480, 276)
+		for index in range(5400):
+			if final_fight.attack == Boss.Attack.PAPER and final_fight.action == Boss.Action.WINDUP \
+					and final_fight.time >= final_fight.attack_at + Boss.PAPER_LOCK and dodge_at != final_fight.attack_at:
+				dodge_at = final_fight.attack_at
+				stand = Boss.PAPER_ORIGIN + final_fight.paper_aim.rotated(Boss.PAPER_SPREAD * 0.5) * final_fight.position.distance_to(Boss.PAPER_ORIGIN)
+			elif final_fight.attack == Boss.Attack.SWEEP:
+				stand = Vector2(480, 276)
+			if final_fight.vulnerable(final_fight.time):
 				stage._reset_clock()
+				stage.model.aim = final_fight.position.direction_to(final_fight.weak_point())
 				_key(stage.preferences.keys[4])
-			final_fight.tick(Model.STEP)
+			var movement := ((stand - final_fight.position) / (Model.PLAYER_SPEED * Model.STEP)).limit_length()
+			final_fight.tick(Model.STEP, movement)
 			stage._process_boss(0.0)
 			if final_fight.phase == Boss.Phase.WON:
 				break

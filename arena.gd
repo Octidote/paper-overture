@@ -14,6 +14,7 @@ const CurtainBoss = preload("res://curtain_boss.gd")
 const CurtainBossArt = preload("res://curtain_boss_art.gd")
 const EndlessRun = preload("res://endless_run.gd")
 const EndlessMap = preload("res://endless_map.gd")
+const PaperEnemies = preload("res://paper_enemies.gd")
 const REHEARSAL_FOOT_Y := 638.0
 const REHEARSAL_STAGE_Y := 702.0
 const GOLD := Color("#f9cf89")
@@ -64,8 +65,7 @@ func use_boss(run: CurtainBoss) -> void:
 		projection = StageProjection.new()
 		_boss_art = null
 	else:
-		projection = StageProjection.new(Vector2(167, 247), Vector2(1079, 247),
-			Vector2(1190, 576), Vector2(61, 576))
+		projection = CurtainBossArt.stage_projection()
 		_boss_art = CurtainBossArt.new(self, projection, ui_font)
 	_paper_waves = PaperWaves.new(self, projection)
 
@@ -132,10 +132,6 @@ func follow_traveler(delta := 0.0) -> void:
 		_town_street.follow(_forest_view)
 
 func aim_point(at: Vector2) -> Vector2:
-	if model.escort != null:
-		for threat in model.escort.threats.values():
-			if threat.kind == Escort.Kind.CROW and _forest.crow_at(threat, model.time).distance_to(at) < 26.0:
-				return threat.unit.position
 	return projection.to_world(at)
 
 func animate_rehearsal_notes(delta: float) -> void:
@@ -153,7 +149,7 @@ func animate_rehearsal_notes(delta: float) -> void:
 			_rehearsal_hits[note.x - Rehearsal.Voice.CLAPPER] = rehearsal.time
 
 func push_event(event: Dictionary) -> void:
-	if event.kind == "echo":
+	if event.kind in ["echo", "endless_tide", "endless_charge_warn"]:
 		return
 	if event.kind == "chain":
 		for index in range(effects.size() - 1, -1, -1):
@@ -163,7 +159,7 @@ func push_event(event: Dictionary) -> void:
 	elif event.kind == "hit":
 		_hit_reactions[event.monster_id] = event
 	event.age = 0.0
-	event.limit = 0.60 if event.kind in ["out", "chain", "shield", "lamp"] else 0.32
+	event.limit = 0.60 if event.kind in ["out", "chain", "shield", "lamp", "endless_lantern_burst"] else 0.32
 	if effects.size() >= 100:
 		effects.pop_front()
 	effects.append(event)
@@ -200,7 +196,7 @@ func arc_ring(at: Vector2, r: float, color: Color, thickness := 1.5) -> void:
 		draw_arc(at, r, 0.0, TAU, 64, color, thickness, true)
 
 func _floor_line(a: Vector2, b: Vector2, tint: Color, thickness: float) -> void:
-	var pair := StageProjection.clip_floor_segment(a, b, projection.field if endless != null else Model.FIELD)
+	var pair := StageProjection.clip_floor_segment(a, b, projection.field)
 	if pair.size() == 2:
 		draw_line(projection.to_screen(pair[0]), projection.to_screen(pair[1]), tint, thickness, true)
 
@@ -265,8 +261,12 @@ func _draw() -> void:
 		return
 	if boss != null:
 		_boss_art.paint(boss, boss_fraction)
+		for shot in model.shots:
+			_paper_waves.draw(shot)
 		_draw_player()
 		_boss_art.foreground(boss)
+		if show_cursor:
+			draw_cross(projection.to_screen(cursor), Color("#ffdfa1bc"))
 		return
 	if rehearsal != null:
 		_draw_rehearsal()
@@ -320,7 +320,12 @@ func _draw_escort() -> void:
 	var escort := model.escort
 	_forest.paint(model.time, _town_street)
 	for shot in model.shots:
-		_paper_waves.draw(shot)
+		if not shot.lantern_burst:
+			_paper_waves.draw(shot)
+	var badger := escort.active_badger
+	if badger != null:
+		var start := badger.start if badger.rush == PaperEnemies.Rush.WARN else Vector2(badger.unit.position)
+		_draw_rush_warning(start, badger.target, badger.until, Escort.RUSH_CLEARANCE)
 	var actors: Array[Dictionary] = [{"foot": model.position, "kind": "player"},
 		{"foot": escort.traveler, "kind": "traveler"}]
 	for threat in escort.threats.values():
@@ -329,11 +334,11 @@ func _draw_escort() -> void:
 	for effect in effects:
 		_draw_effect(effect)
 	_forest.foreground()
-	_forest.warnings(escort, model.time)
 	_draw_play_prompt(projection.to_screen(escort.traveler) - Vector2(0, 145))
 
 func _draw_endless() -> void:
 	_endless_map.paint()
+	_draw_endless_mark()
 	var view := _endless_map.visible
 	var subjects := PackedVector2Array([model.position])
 	for drop in endless.drops:
@@ -347,8 +352,23 @@ func _draw_endless() -> void:
 			[at + Vector2(0, -reach), at + Vector2(reach * 0.76, 0),
 			at + Vector2(0, reach), at - Vector2(reach * 0.76, 0)])
 		draw_line(at - Vector2(0, 3), at, Color("#f9ecb8"), 1.1, true)
-	for shot in model.shots:
-		_paper_waves.draw(shot)
+	for shot: EndlessRun.EndlessShot in model.shots:
+		if shot.wave == EndlessRun.Wave.RETURN_IN:
+			_draw_return_path(shot)
+		if shot.lantern_burst:
+			continue
+		if shot.instrument == 1 and shot.form == "ring":
+			var fade := 1.0 - smoothstep(0.05, 0.23, shot.age)
+			_floor_arc(shot.origin, maxf(8.0, shot.travel), 0.0, TAU, 0.0, Color(0.39, 0.16, 0.09, fade), 5.5)
+			for sector in range(8):
+				_floor_arc(shot.origin, maxf(8.0, shot.travel), sector * TAU / 8.0,
+					(sector + 0.78) * TAU / 8.0, 0.0, Color(1.0, 0.69, 0.36, fade), 2.8)
+		else:
+			_paper_waves.draw(shot)
+	var badger := endless.active_badger
+	if badger != null:
+		var start := badger.rush_from if badger.rush == PaperEnemies.Rush.WARN else badger.position
+		_draw_rush_warning(start, badger.rush_to, badger.rush_until, 22.0)
 	var actors := _endless_map.props_in_view()
 	actors.append({"foot": model.position, "kind": "player"})
 	for monster in model.monsters:
@@ -362,10 +382,64 @@ func _draw_endless() -> void:
 	_draw_endless_edges(view)
 	_draw_play_prompt(projection.to_screen(model.position) - Vector2(0, 86))
 
+func _draw_rush_warning(start: Vector2, finish: Vector2, until: float, half_width: float) -> void:
+	if start.distance_squared_to(finish) < 1.0:
+		return
+	var forward := start.direction_to(finish)
+	var wing := forward.orthogonal() * half_width
+	var shape := [start + wing, finish + wing, finish - wing, start - wing]
+	var screen: Array[Vector2] = []
+	for vertex: Vector2 in shape:
+		screen.append(projection.to_screen(vertex))
+	paper(Color("#781f165a"), screen)
+	for side in [-1.0, 1.0]:
+		_floor_line(start + wing * side, finish + wing * side, Color("#4e251fea"), 5.0)
+		_floor_line(start + wing * side, finish + wing * side, Color("#ff995d"), 2.2)
+	var fill := 1.0 - clampf((until - model.time) / PaperEnemies.RUSH_WARNING, 0.0, 1.0)
+	for distance in range(25, int(start.distance_to(finish)), 38):
+		var tip := start + forward * distance
+		var base := tip - forward * 12.0
+		var tone := GOLD if distance < fill * start.distance_to(finish) else Color("#c55335")
+		_floor_line(base + wing * 0.40, tip, tone, 2.8)
+		_floor_line(base - wing * 0.40, tip, tone, 2.8)
+
+func _draw_endless_mark() -> void:
+	var mark := endless.bell_mark
+	if mark != null:
+		var beat_nearby := 1.0 - clampf((mark.beat_at - endless.phase) / Model.BEAT, 0.0, 1.0)
+		var strength := 0.35 + 0.63 * pow(beat_nearby, 3.0)
+		var center := mark.source.origin
+		var radius := mark.source.range_px * 0.82
+		_floor_arc(center, radius, 0.0, TAU, 0.0, Color(0.23, 0.15, 0.28, strength), 3.5)
+		for chime in range(8):
+			var angle := chime * TAU / 8.0
+			_floor_arc(center, radius, angle, angle + 0.55, 0.0, Color(0.97, 0.76, 0.92, strength), 1.8)
+		var at := projection.to_screen(center)
+		for note in range(mark.remaining):
+			draw_circle(at + Vector2((note * 2 - mark.remaining + 1) * 6.0, 0), 3.5, Color("#422c40"))
+			draw_circle(at + Vector2((note * 2 - mark.remaining + 1) * 6.0, 0), 2.4, GOLD)
+	if endless.retreat_protected:
+		_floor_arc(model.position, 23.0, 0.0, TAU, 0.0, Color("#f4d290"), 2.4)
+
+func _draw_return_path(shot: EndlessRun.EndlessShot) -> void:
+	var remaining := shot.range_px - shot.travel
+	if remaining < 7.0:
+		return
+	var tip := shot.origin + shot.direction * shot.travel
+	for distance in range(0, int(remaining), 26):
+		var begin := tip + shot.direction * distance
+		var end := tip + shot.direction * minf(distance + 11.0, remaining)
+		_floor_line(begin, end, Color("#154c42b4"), 3.4)
+		_floor_line(begin, end, Color("#91e7c3d8"), 1.2)
+	var head := tip + shot.direction * remaining
+	var wing := shot.direction.orthogonal() * 7.0
+	_floor_line(head - shot.direction * 12.0 + wing, head, Color("#256655db"), 2.0)
+	_floor_line(head - shot.direction * 12.0 - wing, head, Color("#256655db"), 2.0)
+
 func _draw_endless_actor(actor: Dictionary, subjects: PackedVector2Array) -> void:
 	match actor.kind:
 		"player": _draw_player()
-		"monster": _draw_monster(actor.unit)
+		"monster": _draw_monster(actor.unit, actor.unit if actor.unit.kind >= PaperEnemies.Kind.LANTERN else null)
 		"prop": _endless_map.paint_prop(actor, subjects, model.time)
 
 func _draw_endless_edges(view: Rect2) -> void:
@@ -403,7 +477,7 @@ func _draw_escort_actor(actor: Dictionary, escort: Escort) -> void:
 	match actor.kind:
 		"player": _draw_player()
 		"traveler": _forest.traveler(escort, model.time, acting and model.state == Model.State.FIGHT and escort.blocked.is_empty())
-		"threat": _forest.enemy(actor.threat, model.time)
+		"threat": _draw_monster(actor.threat.unit, actor.threat)
 
 func _draw_rehearsal() -> void:
 	_forest.paint(rehearsal.time, _town_street)
@@ -484,14 +558,14 @@ func _draw_lamp(index: int) -> void:
 			flame + Vector2(-2, -4) * spread, flame + Vector2(1, -10) * spread, flame + Vector2(5, 3) * spread])
 	draw_set_transform(Vector2.ZERO)
 
-func _draw_monster(monster: Model.Monster) -> void:
+func _draw_monster(monster: Model.Monster, special = null) -> void:
 	var pushed := monster.velocity.length() > 100.0
 	var scale_factor := projection.scale_at(monster.position) * _mask_scale(monster.kind)
 	if pushed:
 		for index in range(1, 4):
 			var length := minf(monster.velocity.length() * 0.035, 29.0)
 			var after_image := monster.position - monster.velocity.normalized() * length * index * 0.55
-			if (projection.field if endless != null else Model.FIELD).has_point(after_image):
+			if projection.field.has_point(after_image):
 				draw_circle(projection.to_screen(after_image), monster.radius * scale_factor * (1.0 - index * 0.13), Color(0.97, 0.55, 0.36, 0.17 / index))
 	var tilt := clampf(monster.velocity.x / 685.0, -0.55, 0.55) if pushed else sin(model.time * 12.0 + monster.id) * 0.09
 	var at := projection.to_screen(monster.position)
@@ -514,8 +588,50 @@ func _draw_monster(monster: Model.Monster) -> void:
 		if reaction.on_beat:
 			rim = GOLD
 	draw_set_transform_matrix(mask_transform)
-	_draw_mask(monster.kind, flash, 1.0, rim)
+	if special != null:
+		_draw_paper_enemy(monster, special, at, anchor, flash, rim)
+	else:
+		_draw_mask(monster.kind, flash, 1.0, rim)
 	draw_set_transform(Vector2.ZERO)
+
+func _draw_paper_enemy(enemy: Model.Monster, special, foot: Vector2, anchor: Vector2, flash: float, rim: Color) -> void:
+	match enemy.kind:
+		PaperEnemies.Kind.LANTERN:
+			var lit: bool = special.fuse_at < INF
+			var glass := Color("#ff9d45") if lit else Color("#b55431")
+			var shell := [Vector2(-10, -19), Vector2(10, -19), Vector2(19, -9), Vector2(19, 7),
+				Vector2(9, 18), Vector2(-9, 18), Vector2(-19, 7), Vector2(-19, -9)]
+			if lit:
+				var pulse := 1.0 - clampf((special.fuse_at - model.time) / PaperEnemies.LANTERN_FUSE, 0.0, 1.0)
+				draw_circle(Vector2(0, -4), 25.0 + pulse * 9.0, Color("#ef964c69"), true, -1.0, true)
+			paper(Color("#4a261f"), shell)
+			draw_set_transform(anchor, 0.0, Vector2.ONE * 0.83)
+			paper(glass.lerp(rim, flash), shell)
+			draw_line(Vector2(-12, -15), Vector2(-12, 13), Color("#6f3629"), 2.4, true)
+			draw_line(Vector2(12, -15), Vector2(12, 13), Color("#6f3629"), 2.4, true)
+			paper(Color("#fff2aa") if lit else Color("#e6b271"), [Vector2(0, -13), Vector2(6, -1),
+				Vector2(0, 9), Vector2(-6, -1)])
+			draw_line(Vector2(-4, 18), Vector2(-4, 25), Color("#8d422d"), 2.0)
+			draw_line(Vector2(4, 18), Vector2(4, 25), Color("#8d422d"), 2.0)
+		PaperEnemies.Kind.SHIELD:
+			_draw_mask(2, flash, 1.0, rim)
+			if special.shield_intact:
+				var direction := foot.direction_to(projection.to_screen(enemy.position + Vector2(special.facing) * 26.0))
+				var plate := foot + direction * 17.0 - Vector2(0, 10)
+				draw_set_transform(plate, direction.x * 0.21)
+				paper(Color("#173327"), [Vector2(-17, -17), Vector2(17, -17), Vector2(20, 13),
+					Vector2(0, 23), Vector2(-20, 13)])
+				paper(Color("#639072"), [Vector2(-13, -13), Vector2(13, -13), Vector2(16, 11),
+					Vector2(0, 18), Vector2(-16, 11)])
+				paper(GOLD, [Vector2(0, -10), Vector2(9, 1), Vector2(0, 12), Vector2(-9, 1)])
+				draw_circle(Vector2.ZERO, 4.4, Color("#294938"), true, -1.0, true)
+		PaperEnemies.Kind.BADGER:
+			var direction := foot.direction_to(projection.to_screen(enemy.position + Vector2(special.facing) * 20.0))
+			var crouch: bool = special.rush == PaperEnemies.Rush.WARN
+			var racing: bool = special.rush == PaperEnemies.Rush.CHARGE
+			var scale := Vector2(1.06, 0.65) if crouch else Vector2(1.18, 0.82) if racing else Vector2.ONE
+			draw_set_transform(anchor, direction.angle(), scale)
+			ForestArt.draw_badger(self, crouch or racing, enemy.stun > 0.0)
 
 static func _paper_bend(age: float) -> float:
 	var squash := 1.0 - smoothstep(0.009, 0.033, age)
@@ -666,20 +782,27 @@ func _draw_effect(effect: Dictionary) -> void:
 	var at := projection.to_screen(world)
 	var tint := Color(GOLD, 0.9 * (1.0 - fraction))
 	match effect.kind:
+		"endless_lantern_burst":
+			_draw_lantern_burst(world, fraction)
+		"endless_lantern_lit":
+			arc_ring(at - Vector2(0, 12), 12.0 + 19.0 * fraction, Color(1.0, 0.66, 0.24, 1.0 - fraction), 2.5)
+		"endless_shield_break", "endless_charge_stop":
+			var heading: Vector2 = effect.direction
+			var visual := at.direction_to(projection.to_screen(world + heading * 20.0))
+			var pigment := Color("#a6d7ad") if effect.kind == "endless_shield_break" else Color("#f6a16b")
+			_draw_torn_paper(at, visual, fraction, pigment, true, true, 11)
 		"endless_clear":
 			var vector: Vector2 = effect.direction
 			_draw_torn_paper(at, Vector2(vector.x, vector.y * 0.78).normalized(), fraction, Color("#f1d59a"), false, true, 9)
 		"endless_hurt":
 			arc_ring(at, 15.0 + 42.0 * fraction, Color(1.0, 0.38, 0.24, 1.0 - fraction), 3.0)
-		"escort_knot", "escort_brace", "escort_interrupt", "escort_guard", "escort_block", "escort_checkpoint", "escort_hurt":
+		"escort_guard", "escort_block", "escort_checkpoint", "escort_hurt":
 			var color := GOLD
 			if effect.kind in ["escort_guard", "escort_block"]:
 				color = Color("#9ce7c4")
-			elif effect.kind in ["escort_hurt", "escort_brace"]:
+			elif effect.kind == "escort_hurt":
 				color = Color("#ff9b77")
 			arc_ring(at, 14.0 + 27.0 * fraction, Color(color, 1.0 - fraction), 2.8)
-		"escort_cut":
-			_draw_torn_paper(at, Vector2.RIGHT, fraction, Color("#d0cc87"), false, true, 8)
 		"chain":
 			if ui_font != null:
 				var label := "%d 连撞" % effect.count
@@ -703,6 +826,23 @@ func _draw_effect(effect: Dictionary) -> void:
 		"out":
 			_draw_fall(world, effect.direction, int(effect.enemy), float(effect.age))
 
+func _draw_lantern_burst(origin: Vector2, fraction: float) -> void:
+	var fade := 1.0 - fraction
+	var radius := minf(PaperEnemies.LANTERN_RADIUS, fraction * 0.60 * PaperEnemies.LANTERN_WAVE_SPEED)
+	if radius < 2.0:
+		return
+	_floor_disc(origin, radius * 0.86, Color(0.80, 0.31, 0.12, 0.17 * fade))
+	for sector in range(14):
+		var angle := sector * TAU / 14.0
+		var heading := Vector2.from_angle(angle)
+		_floor_arc(origin, radius, angle, angle + 0.33, 0.0, Color(0.36, 0.12, 0.08, fade), 7.4)
+		_floor_arc(origin, radius, angle, angle + 0.29, 0.0, Color(1.0, 0.69, 0.31, fade), 3.5)
+		var base := origin + heading * radius
+		var wing := heading.orthogonal() * (7.0 + 4.0 * fade)
+		paper(Color(1.0, 0.48, 0.21, fade), [
+			projection.to_screen(base - wing), projection.to_screen(base + heading * (18.0 + 10.0 * fade)),
+			projection.to_screen(base + wing), projection.to_screen(base - heading * 13.0)])
+	_floor_arc(origin, radius * 0.69, 0.0, TAU, 0.0, Color(1.0, 0.85, 0.53, fade * 0.70), 2.5)
 func _draw_contact_mark(at: Vector2, heading: Vector2, life: float, hit: Dictionary) -> void:
 	var span := (12.0 + life * 7.0) * (1.33 if hit.first_ensemble else 1.0)
 	var shine := Color(GOLD if hit.on_beat or not hit.direct else Color("#fff0cc"), 1.0 - life)

@@ -8,6 +8,7 @@ const Gate = preload("res://town_gate.gd")
 const Cutscene = preload("res://town_cutscene.gd")
 const Rehearsal = preload("res://town_rehearsal.gd")
 const SCENE = preload("res://stage.tscn")
+const Paper = preload("res://paper_enemies.gd")
 
 var stage: Stage
 var failures := 0
@@ -18,8 +19,8 @@ func _initialize() -> void:
 
 func _run() -> void:
 	_mechanics()
-	_check_added_encounters()
-	_check_town_pressure()
+	_check_encounters()
+	_check_gate_escape()
 	_check_gate_collision()
 	stage = SCENE.instantiate() as Stage
 	stage.settings_path = ""
@@ -31,7 +32,9 @@ func _run() -> void:
 	stage.set_process(false)
 	if "--sound" not in OS.get_cmdline_user_args():
 		stage._toggle_sound()
-	stage._start_escort(false)
+	_click_button("剧情模式")
+	stage._pick_chapter(1)
+	_click_button("开始关卡")
 	_check(stage.model.state == Model.State.PREPARE and stage.model.escort.traveler.x == 0.0, "Escort starts with a count-in")
 	_check(stage.arena._town_street == null, "The town does not allocate a 3D render target at the forest entry")
 	await _frame("start")
@@ -238,14 +241,11 @@ func _traveler_frames() -> void:
 	_process_ticks(260)
 	game.position = escort.traveler - Vector2(63, 0)
 	await _frame("side-by-side")
-	escort._arrive(game, Escort.Kind.APE, -1.0)
-	for index in range(420):
-		if not escort.blocked.is_empty():
-			break
-		_process_ticks(1)
+	_bridge_warning(game)
 	game.position = escort.traveler - Vector2(63, 0)
+	_process_ticks(1)
 	_check(not escort.blocked.is_empty(), "Wait for the stationary traveler capture")
-	await _frame("waiting")
+	await _frame("bridge-warning")
 	escort._hurt(game)
 	for index in range(8):
 		_process_ticks(1)
@@ -256,31 +256,36 @@ func _traveler_frames() -> void:
 	_process_ticks(6)
 	await _frame("ward")
 
+func _escort_model() -> Model:
+	var game := Model.new()
+	game.start_escort(false)
+	game.begin(false)
+	game.escort._next = Escort.ENCOUNTERS.size()
+	return game
+
+func _bridge_warning(game: Model) -> Escort.Threat:
+	var escort := game.escort
+	escort._next = Escort.ENCOUNTERS.size()
+	escort.traveler = Vector2(1910, Escort.trail_y(1910))
+	var threat := escort._arrive(game, Escort.Kind.BADGER, -1.0)
+	var line := escort.traveler + Vector2(Escort.RUSH_CLEARANCE + 0.25, 0)
+	threat.start = line + Vector2(0, -47)
+	threat.target = line + Vector2(0, 47)
+	threat.facing = threat.start.direction_to(threat.target)
+	threat.unit.position = threat.start
+	threat.rush = Escort.Rush.WARN
+	threat.until = game.time + Paper.RUSH_WARNING
+	escort.active_badger = threat
+	return threat
+
 func _mechanics() -> void:
 	var game := Model.new()
 	game.start_escort(false)
 	_check(game.cast(Vector2.RIGHT) == null, "The count-in blocks attacks")
-	game.begin(false)
-	var escort := game.escort
-	escort._arrive(game, Escort.Kind.APE, -1.0)
-	_model_ticks(game, 350)
-	_check(escort.knot_owner != 0 and not escort.blocked.is_empty(), "Ape knots stop the traveler")
-	var held := escort.traveler
-	_model_ticks(game, 18)
-	_check(escort.traveler.is_equal_approx(held), "The blocked traveler waits")
-	game.position = escort.knot - Vector2(185, 0)
-	game.equipped = 0
-	game.cast(Vector2.RIGHT)
-	_model_ticks(game, 45)
-	_check(escort.knot_owner == 0 and escort.traveler.x > held.x and escort.blocked.is_empty(), "A long-range pipa shot cuts the knot and restarts travel")
-	var bridge_ape: Escort.Threat = escort.threats.values()[0]
-	_check(is_equal_approx(bridge_ape.rebind_delay, 1.60), "The bridge ape keeps its previous rebind timing")
-	_model_ticks(game, 250)
-	_check(escort.knot_owner != 0, "A nearby ape can rebind once")
+	_check_lantern_and_shield()
+	_check_rush()
 
-	var ward := Model.new()
-	ward.start_escort(false)
-	ward.begin(false)
+	var ward := _escort_model()
 	ward.equipped = 2
 	ward.position = ward.escort.traveler - Vector2(36, 0)
 	ward.cast(Vector2.RIGHT)
@@ -292,119 +297,119 @@ func _mechanics() -> void:
 	ward.escort._hurt(ward)
 	_check(ward.escort.charms == 2, "Post-impact protection prevents immediate double loss")
 
-	var rush := Model.new()
-	rush.start_escort(false)
-	rush.begin(false)
-	rush.escort._arrive(rush, Escort.Kind.BADGER, -1.0)
-	_model_ticks(rush, 79)
-	var threat: Escort.Threat = rush.escort.threats.values()[0]
-	_check(threat.motion == Escort.Motion.WARN, "The badger warns before the rush")
-	rush.equipped = 0
-	rush.position = threat.unit.position + Vector2(-98, 35)
-	rush.cast(rush.position.direction_to(threat.unit.position), 0.05)
-	_model_ticks(rush, 20)
-	_check(threat.motion == Escort.Motion.WARN, "An offbeat pipa shot cannot interrupt a braced badger")
-	rush.equipped = 1
-	rush.cast(rush.position.direction_to(threat.unit.position), 0.10)
-	_model_ticks(rush, 27)
-	_check(threat.motion == Escort.Motion.FLEE, "Suona interrupts the badger")
-
-	var crossing := Model.new()
-	crossing.start_escort(false)
-	crossing.begin(false)
-	crossing.escort._arrive(crossing, Escort.Kind.BADGER, -1.0)
-	for index in range(245):
-		if not crossing.escort.blocked.is_empty():
-			break
-		crossing.tick(Model.STEP)
-	_check(crossing.escort.blocked.begins_with("前方有纸獾"), "The traveler pauses before stepping onto a marked charge line")
-	var waiting_at := crossing.escort.traveler.x
-	_model_ticks(crossing, 115)
-	_check(crossing.escort.blocked.is_empty() and crossing.escort.traveler.x > waiting_at and crossing.escort.charms == 3,
-		"The traveler waits safely, then resumes after the charge")
-	var ambush := Model.new()
-	ambush.start_escort(false)
-	ambush.begin(false)
-	ambush.escort._arrive(ambush, Escort.Kind.CROW, -1.0)
-	_model_ticks(ambush, 320)
-	_check(ambush.escort.charms == 2, "An uninterrupted crow dive costs a real charm")
-
-func _check_added_encounters() -> void:
-	_check(Escort.ENCOUNTERS.size() == 15, "Second chapter schedules fifteen threats")
-	for encounter in [[650.0, Escort.Kind.BADGER, -1.0], [2280.0, Escort.Kind.CROW, -1.0],
-			[2780.0, Escort.Kind.CROW, -1.0], [3275.0, Escort.Kind.CROW, -1.0],
-			[3500.0, Escort.Kind.BADGER, 1.0], [3755.0, Escort.Kind.BADGER, -1.0]]:
-		var game := Model.new()
-		game.start_escort(encounter[0] >= Escort.CHECKPOINT)
-		game.begin(false)
-		var escort := game.escort
-		var slot := Escort.ENCOUNTERS.find(encounter)
-		_check(slot >= 0, "The new encounter is present in the route")
-		if slot < 0:
-			continue
-		if encounter[0] == 2780.0:
-			_check(escort._next == slot, "Bridge retry starts before the new crow")
-		else:
-			escort._next = slot
-		var x: float = encounter[0]
-		escort.traveler = Vector2(x - 0.1, Escort.trail_y(x - 0.1))
-		_check(escort.threats.is_empty(), "New threats wait for their route trigger")
-		_model_ticks(game, 24)
-		_check(escort._next == slot + 1 and escort.threats.size() == 1, "The route trigger spawns one threat")
-		if escort.threats.size() == 1:
-			var threat: Escort.Threat = escort.threats.values()[0]
-			_check(threat.kind == encounter[1] and threat.flank == encounter[2] and not threat.chase_after_rush,
-				"The new threat approaches from the configured flank and uses its regular behavior")
-
-func _check_town_pressure() -> void:
-	var game := Model.new()
-	game.start_escort(true)
-	game.begin(false)
+func _check_lantern_and_shield() -> void:
+	var game := _escort_model()
 	var escort := game.escort
-	escort._next = Escort.ENCOUNTERS.find([3060.0, Escort.Kind.APE, 1.0])
-	escort.traveler = Vector2(3060, Escort.trail_y(3060))
-	_model_ticks(game, 146)
-	var ape: Escort.Threat = escort.threats.get(escort.knot_owner)
-	_check(ape != null and ape.kind == Escort.Kind.APE, "The town ape ties the first knot")
-	if ape != null:
-		escort.hit_knot(game)
-		_check(is_equal_approx(ape.rebind_at, game.time + 1.25), "The town ape schedules its rebind after 1.25 seconds")
-		_model_ticks(game, floori(1.25 / Model.STEP) - 1)
-		_check(ape.motion == Escort.Motion.ATTACK and escort.knot_owner == 0, "The rebind waits for its full interval")
-		_model_ticks(game, 5)
-		_check(ape.motion == Escort.Motion.WARN and ape.replacement, "The town ape starts one rebind with a warning")
-		_model_ticks(game, 85)
-		_check(escort.knot_owner == ape.unit.id, "The rebind places another knot")
-		escort.hit_knot(game)
-		_check(is_inf(ape.rebind_at), "The town ape cannot rebind a second time")
+	var lantern := escort._arrive(game, Escort.Kind.LANTERN, -1.0)
+	var shield := escort._arrive(game, Escort.Kind.SHIELD, -1.0)
+	lantern.unit.position = Vector2(96, 12)
+	shield.unit.position = Vector2(278, 76)
+	lantern.unit.speed = 0.0
+	shield.unit.speed = 0.0
+	game.position = Vector2(26, 12)
+	game.equipped = 0
+	game.cast(Vector2.RIGHT)
+	_model_ticks(game, 11)
+	_check(lantern.fuse_at < INF and escort.blocked.is_empty(), "A beat lights the lantern without stopping the traveler")
+	escort.traveler = Vector2(258, 10)
+	_model_ticks(game, 116)
+	var blasts := game.events.filter(func(event: Dictionary) -> bool: return event.kind == "endless_lantern_burst")
+	_check(blasts.size() == 1 and not shield.shield_intact and shield.unit.health <= 0.0,
+		"The lantern bursts exactly once and destroys a full shield")
+	_check(escort.charms == 3 and escort.traveler.x > 258.0, "The allied traveler can walk through the burst")
 
-	game = Model.new()
-	game.start_escort(true)
-	game.begin(false)
-	escort = game.escort
-	escort._next = Escort.ENCOUNTERS.size() - 2
-	escort.traveler = Vector2(3900, Escort.trail_y(3900))
-	for index in range(220):
-		game.tick(Model.STEP)
-		if escort.threats.size() == 2:
-			break
-	_check(escort.traveler.x >= 3960.0 and escort.traveler.x < 3961.0 and escort.threats.size() == 2,
-		"The last badger spawns as the traveler crosses 3960")
-	_model_ticks(game, 70)
-	var crow_warning := false
-	var badger_warning := false
-	for threat in escort.threats.values():
-		crow_warning = crow_warning or (threat.kind == Escort.Kind.CROW and threat.motion == Escort.Motion.WARN)
-		badger_warning = badger_warning or (threat.kind == Escort.Kind.BADGER and threat.motion == Escort.Motion.WARN)
-	_check(crow_warning and badger_warning, "Both warning shapes overlap before the final crow dives")
+	var block := _escort_model()
+	var guard := block.escort._arrive(block, Escort.Kind.SHIELD, 1.0)
+	var shot := block.cast(Vector2.RIGHT)
+	block._push(guard.unit, -guard.facing, shot.force, shot.chain, Color.WHITE, shot)
+	_check(guard.shield_intact and is_equal_approx(guard.unit.health, 3.30), "A frontal hit is reduced by a live shield")
+	block._push(guard.unit, guard.facing, shot.force, shot.chain, Color.WHITE, shot)
+	_check(not guard.shield_intact, "Attacking the rear opens the shield")
+	var chained := block.escort._arrive(block, Escort.Kind.SHIELD, -1.0)
+	block._push(chained.unit, -chained.facing, 450.0, shot.chain, Color.WHITE)
+	_check(not chained.shield_intact, "A chain hit opens the shield from the front")
+
+	var contact := _escort_model()
+	var bump := contact.escort._arrive(contact, Escort.Kind.LANTERN, 1.0)
+	bump.unit.position = contact.escort.traveler + Vector2(19, 0)
+	_model_ticks(contact, 4)
+	_check(contact.escort.charms == 2 and contact.escort.traveler.x > 0 and contact.escort.blocked.is_empty(),
+		"A live lantern costs one charm on contact while the traveler keeps walking")
+
+func _check_rush() -> void:
+	var game := _escort_model()
+	var escort := game.escort
+	var threat := _bridge_warning(game)
+	_model_ticks(game, 16)
+	var held := escort.traveler
+	_check(not escort.blocked.is_empty() and threat.rush == Escort.Rush.WARN, "The traveler waits before entering a marked line")
+	_model_ticks(game, 12)
+	_check(escort.traveler == held, "He waits outside the line during wind-up")
+	game.position = threat.start - Vector2(90, 0)
+	game.equipped = 1
+	var shot := game.cast(Vector2.RIGHT)
+	_check(shot != null and not shot.on_beat, "This suona counter is off beat")
+	_model_ticks(game, 20)
+	_check(escort.active_badger == null and threat.rush == Escort.Rush.RECOVER and escort.traveler.x > held.x,
+		"An offbeat suona shot interrupts and immediately opens the route")
+
+	var dodge := _escort_model()
+	var dodged := _bridge_warning(dodge)
+	var reserve := dodge.escort._arrive(dodge, Escort.Kind.BADGER, 1.0)
+	reserve.ready_at = 0.0
+	var target := dodged.target
+	dodge.position = dodge.escort.traveler + Vector2(-70, 0)
+	_model_ticks(dodge, 35)
+	_check(dodge.escort.active_badger == dodged and reserve.rush == Escort.Rush.HUNT, "Only one badger telegraphs at a time")
+	_model_ticks(dodge, 120)
+	_check(dodged.target == target and dodge.escort.traveler.x > 1910.0 and dodge.escort.charms == 3,
+		"The charge follows its locked line and the traveler moves after it has passed")
+
+	for instrument in [0, 2]:
+		var counter := _escort_model()
+		var active := _bridge_warning(counter)
+		counter.equipped = instrument
+		counter.position = active.start + Vector2(-55, 0)
+		var timed := counter.cast(Vector2.RIGHT)
+		_model_ticks(counter, 12)
+		_check(timed != null and timed.on_beat and active.rush == Escort.Rush.RECOVER,
+			"Either other instrument can stop the rush on beat")
+
+func _check_encounters() -> void:
+	var counts := {Escort.Kind.LANTERN: 0, Escort.Kind.SHIELD: 0, Escort.Kind.BADGER: 0}
+	var game := _escort_model()
+	var escort := game.escort
+	escort._next = 0
+	while escort._next < Escort.ENCOUNTERS.size():
+		var trigger: float = Escort.ENCOUNTERS[escort._next][0]
+		escort.traveler = Vector2(trigger, Escort.trail_y(trigger))
+		escort.step(game, Model.STEP)
+		for threat in escort.threats.values():
+			counts[threat.kind] += 1
+		escort.threats.clear()
+		game.monsters.clear()
+	_check(Escort.ENCOUNTERS.size() == 15 and counts.values() == [5, 5, 5], "The forest schedules only the three new kinds, five of each")
+	var restart := Model.new()
+	restart.start_escort(true)
+	_check(Escort.ENCOUNTERS[restart.escort._next][0] == 2780.0, "Bridge retry starts with the first town-outskirts encounter")
+
+func _check_gate_escape() -> void:
+	var game := _escort_model()
+	var escort := game.escort
+	escort.traveler = Vector2(Escort.GATE - 3.0, Escort.trail_y(Escort.GATE - 3.0))
+	var pursuer := escort._arrive(game, Escort.Kind.BADGER, -1.0)
+	pursuer.unit.position = escort.traveler - Vector2(185, 20)
+	pursuer.ready_at = INF
+	_model_ticks(game, 10)
+	_check(game.state == Model.State.WON and escort.threats.has(pursuer.unit.id),
+		"Entering the gate wins with an active pursuer still behind")
 
 func _play(defensive: bool, capture_prefix := "") -> void:
 	var game := stage.model
 	var escort := game.escort
 	var used_bells := false
-	var cut := false
-	var bridge_frame := false
-	var crow_frame := false
+	var rush_frame := false
+	var mix_frame := false
 	var gate_frame := false
 	var crossing_frame := false
 	var approach_frame := false
@@ -422,25 +427,22 @@ func _play(defensive: bool, capture_prefix := "") -> void:
 		if instrument >= 0 and game.state == Model.State.FIGHT:
 			stage._equip(instrument)
 			var in_reach := distance < float(game.instrument(instrument).reach) - 16.0
-			var beat_ok := instrument != 2 or (Model.beat_near(game.phase) and roundi(game.phase / Model.BEAT) != game.last_good_beat)
+			var beat_ok := instrument == 1 or (Model.beat_near(game.phase) and roundi(game.phase / Model.BEAT) != game.last_good_beat)
 			if in_reach and beat_ok and game.time >= game.ready_at[instrument] and game.time >= game.last_fire + 0.222:
 				var before := game.notes
 				_shoot(point)
 				if game.notes > before and instrument == 2:
 					used_bells = true
-		if escort.knot_owner != 0:
-			cut = true
-			if not bridge_frame:
-				bridge_frame = true
-				_check(stage.lesson_sign.visible and stage.lesson_instruction.text.contains("绳结"),
-					"An active knot still shows the escort's actionable warning")
-				await _frame(capture_prefix + "knot")
-		if not crow_frame:
-			for threat in escort.threats.values():
-				if threat.kind == Escort.Kind.CROW and threat.motion == Escort.Motion.WARN:
-					crow_frame = true
-					await _frame(capture_prefix + "crow")
-					break
+		if capture and not rush_frame and escort.active_badger != null and Escort._on_bridge(escort.traveler.x):
+			rush_frame = true
+			var warning := escort.active_badger
+			_check(absf(warning.start.y - Escort.trail_y(warning.start.x)) <= 56.0
+				and absf(warning.target.y - Escort.trail_y(warning.target.x)) <= 56.0,
+				"The scheduled bridge rush starts and finishes on the deck")
+			await _frame(capture_prefix + "rush-line")
+		if capture and not mix_frame and escort.threats.values().any(func(t: Escort.Threat) -> bool: return t.kind == Escort.Kind.LANTERN) 				and escort.threats.values().any(func(t: Escort.Threat) -> bool: return t.kind == Escort.Kind.SHIELD):
+			mix_frame = true
+			await _frame(capture_prefix + "mixed")
 		if not gate_frame and escort.traveler.x >= Escort.GATE - 100.0:
 			gate_frame = true
 			_check_town_projection()
@@ -457,12 +459,9 @@ func _play(defensive: bool, capture_prefix := "") -> void:
 		_process_ticks(1)
 		if index % 300 == 0:
 			await process_frame
-	_check(cut and game.state == Model.State.WON and escort.traveler.x == Escort.GATE, "The escort reaches the town after dealing with knots")
+	_check(game.state == Model.State.WON and escort.traveler.x == Escort.GATE, "The escort reaches the town")
 	_check(escort._next == Escort.ENCOUNTERS.size(), "All scheduled threats have appeared by the gate")
 	_check(not defensive or used_bells, "The close escort route uses the bells")
-	if not defensive:
-		_check(escort.threats.values().any(func(threat: Escort.Threat) -> bool: return threat.motion == Escort.Motion.CHASE),
-			"Reaching the town wins while the final badger is still chasing")
 	print("ESCORT ", "close guard" if defensive else "forward pipa", ": ",
 		snappedf(game.phase - Model.PREP, 0.1), " seconds, ", escort.charms, " charms, ", escort.interrupted, " interrupted, ", escort.threats.size(), " remaining")
 
@@ -505,26 +504,29 @@ func _check_town_projection() -> void:
 
 func _decide(escort: Escort, defensive: bool) -> Dictionary:
 	var traveler := escort.traveler
-	var desired := traveler + (Vector2(-28, 32) if defensive else Vector2(87, 21))
+	var desired := traveler + (Vector2(-24, 26) if defensive else Vector2(92, 14))
 	var target := Vector2.ZERO
 	var instrument := -1
+	var score := INF
 	for threat in escort.threats.values():
-		if threat.chase_after_rush or threat.motion == Escort.Motion.FLEE or threat.kind == Escort.Kind.APE:
+		if threat.unit.health <= 0.0 or threat.fuse_at < INF or threat.depart_at < INF:
 			continue
-		if threat.kind == Escort.Kind.CROW:
-			if threat.unit.position.distance_to(desired) > 132.0 and defensive:
-				continue
-			target = threat.unit.position
-			instrument = 2 if defensive else 0
-			break
-		if threat.kind == Escort.Kind.BADGER and escort.knot_owner == 0:
-			target = threat.unit.position
+		var at: Vector2 = threat.unit.position
+		var priority := at.distance_to(traveler) - (75.0 if threat == escort.active_badger else 0.0)
+		if at.x < traveler.x - 185.0 or priority > score:
+			continue
+		if defensive and at.distance_to(traveler) > 148.0 and threat != escort.active_badger:
+			continue
+		target = at
+		score = priority
+		if defensive:
+			instrument = 2 if at.distance_to(desired) <= 129.0 or threat != escort.active_badger else 1
+		elif threat.kind == Escort.Kind.BADGER:
 			instrument = 1
-	if instrument < 0 and escort.knot_owner != 0:
-		instrument = 0
-		target = escort.knot
-		if not defensive:
-			desired = escort.knot - Vector2(104, 0)
+		else:
+			instrument = 0
+			if threat.shield_intact:
+				desired = at + threat.facing.orthogonal() * 86.0 * -threat.flank
 	return {"point": target, "destination": desired, "instrument": instrument}
 
 func _model_ticks(game: Model, count: int) -> void:
@@ -538,10 +540,6 @@ func _process_ticks(count: int) -> void:
 func _shoot(at: Vector2) -> void:
 	stage._reset_clock()
 	var point := stage.arena.projection.to_screen(at)
-	for threat in stage.model.escort.threats.values():
-		if threat.kind == Escort.Kind.CROW and threat.unit.position.is_equal_approx(at):
-			point = stage.arena._forest.crow_at(threat, stage.model.time)
-			break
 	_click(stage.arena.get_global_transform_with_canvas() * point)
 
 func _button(text: String) -> Button:

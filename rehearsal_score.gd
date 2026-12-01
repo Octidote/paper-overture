@@ -2,12 +2,13 @@ extends Control
 
 const Run = preload("res://town_rehearsal.gd")
 const Model = preload("res://stage_model.gd")
+const Glyph = preload("res://instrument_glyph.gd")
 const LACQUER = preload("res://assets/rehearsal-lacquer.png")
 const LACQUER_REGION := Rect2(9, 109, 2164, 500)
 const GOLD := Color("#edbd78")
 const IVORY := Color("#ffedc3")
 const EDGE := Color("#a37649")
-const CAPTIONS := ["琵", "唢", "钟", "板", "鼓", "休", "接", "回"]
+const CAPTIONS := ["板", "鼓", "休", "接", "回"]
 const INSTRUMENT_EDGE := [Color("#8db8a1"), Color("#eab371"), Color("#c6b5e4")]
 const STAMP_TIME := 0.33
 const APPROACH_TIME := 0.35
@@ -117,7 +118,11 @@ func _draw_walk_score(beats: Array, elapsed: float, active: int, upcoming: int) 
 			face = GOLD if open else face.lightened(0.24)
 		draw_circle(at, 19, rim, true, -1, true)
 		draw_circle(at, 17, face, true, -1, true)
-		_center_text(CAPTIONS[voice], at + Vector2(0, 7), main_font, 20, Color("#362417") if ready and open else IVORY)
+		if voice <= Run.Voice.BELLS:
+			Glyph.paint(self, voice, at, 0.70)
+		else:
+			_center_text(CAPTIONS[voice - Run.Voice.CLAPPER], at + Vector2(0, 7), main_font, 20,
+				Color("#362417") if ready and open else IVORY)
 		if slot == current:
 			_polygon(at + Vector2(0, 25), PackedVector2Array([Vector2(0, -3), Vector2(4, 0),
 				Vector2(0, 3), Vector2(-4, 0)]), GOLD)
@@ -190,7 +195,7 @@ func _draw_token(at: Vector2, voice: int, ready: bool, stamp_age: float) -> void
 	draw_arc(at, 36.0, PI, TAU, 32, Color(rim, 0.58), 1.4, true)
 	if voice == Run.Voice.OPEN:
 		draw_arc(at, 33.5, 0, TAU, 40, Color(rim, 0.50), 1.0, true)
-	_center_text(CAPTIONS[voice], at + Vector2(0, 13), main_font, 36, ink)
+	_center_text(CAPTIONS[voice - Run.Voice.CLAPPER], at + Vector2(0, 13), main_font, 36, ink)
 
 func _draw_seal(at: Vector2, voice: int, ready: bool, age: float) -> void:
 	var land := 1.0 - smoothstep(0.0, 0.15, age)
@@ -209,7 +214,7 @@ func _draw_seal(at: Vector2, voice: int, ready: bool, age: float) -> void:
 				corner - Vector2(0, height * 10), corner - Vector2(side * 6, height * 10), corner - Vector2(side * 6, height * 5)])
 			draw_polyline(curl, Color("#d09364"), 1.3, true)
 	draw_line(mark + Vector2(-8, 26), mark + Vector2(8, 26), INSTRUMENT_EDGE[voice], 2.5, true)
-	_center_text(CAPTIONS[voice], mark + Vector2(0, 12), main_font, 36, IVORY)
+	Glyph.paint(self, voice, mark, 1.10 * scale_factor)
 
 func _draw_stamp_impact(at: Vector2, age: float) -> void:
 	var phase := clampf(age / STAMP_TIME, 0.0, 1.0)
@@ -261,7 +266,11 @@ func _draw_lantern(at: Vector2, voice: int, ready: bool) -> void:
 	draw_line(at + Vector2(-18, 39), at + Vector2(18, 39), shell, 4.0, true)
 	draw_line(at + Vector2(0, 42), at + Vector2(0, 51), shell, 2.2, true)
 	_polygon(at + Vector2(0, 52), PackedVector2Array([Vector2(-2, -2), Vector2(2, -2), Vector2(4, 9), Vector2(-4, 9)]), shell)
-	_center_text(CAPTIONS[voice], at + Vector2(0, 13), main_font, 36, Color("#40241a") if lit else Color("#baa387") if rest else IVORY)
+	if voice <= Run.Voice.BELLS:
+		Glyph.paint(self, voice, at, 1.10)
+	else:
+		_center_text(CAPTIONS[voice - Run.Voice.CLAPPER], at + Vector2(0, 13), main_font, 36,
+			Color("#40241a") if lit else Color("#baa387") if rest else IVORY)
 
 func _polygon(origin: Vector2, outline: PackedVector2Array, color: Color, scale_factor := 1.0) -> void:
 	var shape := PackedVector2Array()

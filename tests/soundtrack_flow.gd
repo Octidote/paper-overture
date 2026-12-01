@@ -1,0 +1,148 @@
+extends SceneTree
+
+const SCENE = preload("res://stage.tscn")
+const Soundtrack = preload("res://soundtrack.gd")
+const Model = preload("res://stage_model.gd")
+const Boss = preload("res://curtain_boss.gd")
+const Settings = preload("res://player_settings.gd")
+
+var failures := 0
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+func _run() -> void:
+	var stage = SCENE.instantiate()
+	stage.settings_path = ""
+	stage.progress_path = ""
+	stage.endless_record_path = ""
+	root.add_child(stage)
+	stage.set_process(false)
+	var music: AudioStreamPlayer = stage.soundtrack
+	_step(stage)
+	_check_track(stage, Soundtrack.Cue.TITLE, 33.0, -4.0)
+	await _check_loop(music)
+	stage._toggle_settings()
+	_step(stage)
+	_check(stage.soundtrack.cue == Soundtrack.Cue.TITLE, "Settings continues title music")
+	stage._toggle_settings()
+	stage._open_endless_picker()
+	_step(stage)
+	_check(stage.soundtrack.cue == Soundtrack.Cue.TITLE, "Endless picker continues title music")
+	stage._new_round(1)
+	stage._sync_soundtrack()
+	stage.soundtrack.advance(0.10)
+	_check(stage.soundtrack.cue == Soundtrack.Cue.TITLE and music.volume_db < -4, "Old track fades out before new track starts")
+	_step(stage)
+	_check_track(stage, Soundtrack.Cue.ENDLESS, 33.72, -7.0)
+	_check(stage.drum.stream.resource_path.ends_with("/arena-beat.wav") and stage.drum.bus == &"Beat", "Endless uses a separate drum cue")
+	await _check_loop(music)
+	music.seek(6.0)
+	await create_timer(0.08).timeout
+	stage.endless.state = Model.State.CHOOSE
+	_step(stage)
+	await create_timer(0.08).timeout
+	var before_upgrade := music.get_playback_position()
+	await create_timer(0.12).timeout
+	_check(music.stream_paused and is_equal_approx(music.get_playback_position(), before_upgrade), "An upgrade freezes the endless track")
+	stage.endless.state = Model.State.FIGHT
+	_step(stage)
+	await create_timer(0.08).timeout
+	_check(music.playing and not music.stream_paused and absf(music.get_playback_position() - 6.0) < 0.8, "Endless resumes the same position")
+	stage._toggle_sound()
+	_check(music.stream_paused and AudioServer.is_bus_mute(0), "Global mute freezes the stream")
+	stage._toggle_sound()
+	_check(not music.stream_paused and not AudioServer.is_bus_mute(0), "Unmute resumes the stream")
+	stage._lose_focus()
+	_check(stage.paused and music.stream_paused, "Window blur pauses gameplay and music")
+	stage._gain_focus()
+	_check(stage.paused and music.stream_paused, "Refocusing leaves the game paused")
+	stage._pause()
+	_check(not music.stream_paused and stage.soundtrack.cue == Soundtrack.Cue.ENDLESS, "Resuming restores the same music")
+	stage._return_menu()
+	stage._start_story_battle()
+	_step(stage)
+	_check(not music.playing and stage.drum.stream.resource_path.ends_with("/backing.wav"), "Chapter one retains its original beat")
+	stage.model.state = Model.State.WON
+	stage.starting_view = Model.State.WON
+	stage._next_chapter()
+	_step(stage)
+	_check(not music.playing, "The handoff uses just the chapter cues")
+	stage._finish_chapter()
+	_step(stage)
+	_check_track(stage, Soundtrack.Cue.FOREST, 34.68, -7.0)
+	await _check_loop(music)
+	music.seek(6.0)
+	await create_timer(0.14).timeout
+	_check(music.get_playback_position() > 5.0, "Escort playback is past the opening before retry")
+	stage._start_escort(true)
+	_step(stage)
+	await create_timer(0.14).timeout
+	_check(stage.model.escort.checkpoint and music.get_playback_position() < 1.0, "Bridge retry restarts the forest track")
+	stage._start_rehearsal()
+	_step(stage)
+	_check(not music.playing and not stage.drum.playing, "Chapter three owns its performance audio")
+	stage._start_boss(true)
+	_step(stage)
+	_check(not music.playing, "Reveal starts without battle music")
+	stage.boss.tick(Boss.INTRO_TIME + 0.01, Vector2.ZERO)
+	_step(stage)
+	_check(stage.boss.phase == Boss.Phase.AWAIT_CHALLENGE and not music.playing, "Boss waits for confirmation")
+	stage._accept_boss_challenge()
+	_step(stage)
+	_check_track(stage, Soundtrack.Cue.BOSS, 36.26, -7.0)
+	_check(stage.boss_clapper.bus == &"Beat" and stage.boss_drum.bus == &"Beat" and stage.boss_snap.bus == &"Effects",
+		"Boss timing cues and the parry effect have independent buses")
+	await _check_loop(music)
+	stage._begin_boss_finale()
+	_step(stage)
+	_check(not music.playing, "Finale owns its soundtrack")
+	stage._return_menu()
+	_step(stage)
+	_check_track(stage, Soundtrack.Cue.TITLE, 33.0, -4.0)
+	stage._toggle_sound()
+	stage._start_escort(false)
+	_step(stage)
+	_check(stage.soundtrack.cue == Soundtrack.Cue.NONE, "A muted scene change clears the old track")
+	stage._toggle_sound()
+	_step(stage)
+	_check_track(stage, Soundtrack.Cue.FOREST, 34.68, -7.0)
+	var old := ConfigFile.new()
+	old.set_value("audio", "music", 35)
+	old.set_value("audio", "effects", 75)
+	var settings := Settings.new()
+	settings.load_from(old)
+	_check(settings.volumes == [100, 35, 75, 35], "Old settings preserve the former rhythm level")
+	if failures == 0:
+		print("PASS soundtrack flow, Vorbis playback loops, and independent mix")
+	await create_timer(0.08).timeout
+	stage._stop_audio()
+	music.stop()
+	await create_timer(0.18).timeout
+	stage.queue_free()
+	await process_frame
+	quit(1 if failures else 0)
+
+func _step(stage: Node) -> void:
+	stage._sync_soundtrack()
+	stage.soundtrack.advance(0.30)
+	stage.soundtrack.advance(0.35)
+
+func _check_track(stage: Node, cue: int, seconds: float, gain: float) -> void:
+	var music: AudioStreamPlayer = stage.soundtrack
+	var track := music.stream as AudioStreamOggVorbis
+	_check(stage.soundtrack.cue == cue and music.playing and track != null and track.loop
+		and absf(track.get_length() - seconds) < 0.1 and is_equal_approx(music.volume_db, gain), "Expected looping track and playback gain for cue %d" % cue)
+
+func _check_loop(music: AudioStreamPlayer) -> void:
+	if music.stream == null:
+		return
+	await create_timer(0.05).timeout
+	music.seek(music.stream.get_length() - 0.08)
+	await create_timer(0.25).timeout
+	_check(music.playing and music.get_playback_position() < 1.0, "Vorbis stream loops across its endpoint")
+
+func _check(ok: bool, message: String) -> void:
+	if not ok:
+		failures += 1
+		push_error(message)

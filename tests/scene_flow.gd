@@ -54,13 +54,24 @@ func _check_scene() -> void:
 		return
 	var music := stage.cover_copy.find_child("MusicVolume", true, false) as HSlider
 	var effects := stage.cover_copy.find_child("EffectsVolume", true, false) as HSlider
+	var beat := stage.cover_copy.find_child("BeatVolume", true, false) as HSlider
+	var music_bus := AudioServer.get_bus_index(&"Music")
+	var effects_bus := AudioServer.get_bus_index(&"Effects")
+	var beat_bus := AudioServer.get_bus_index(&"Beat")
+	music.value = 0
+	if not AudioServer.is_bus_mute(music_bus) or AudioServer.is_bus_mute(beat_bus):
+		_fail("Muting the soundtrack must leave rhythm cues enabled.")
+		return
 	music.value = 40
 	effects.value = 0
-	if not is_equal_approx(AudioServer.get_bus_volume_db(AudioServer.get_bus_index(&"Music")), linear_to_db(0.4)) \
-			or not AudioServer.is_bus_mute(AudioServer.get_bus_index(&"Effects")):
-		_fail("Music and effects must have independent levels.")
+	beat.value = 0
+	if not is_equal_approx(AudioServer.get_bus_volume_db(music_bus), linear_to_db(0.4)) \
+			or not AudioServer.is_bus_mute(effects_bus) or not AudioServer.is_bus_mute(beat_bus) \
+			or AudioServer.is_bus_mute(music_bus):
+		_fail("Music, effects and rhythm cues must have independent levels.")
 		return
 	effects.value = 65
+	beat.value = 55
 	_click(_button(stage.cover_copy.get_child(0), "显示"))
 	await process_frame
 	var picker := stage._fps_choice as OptionButton
@@ -125,6 +136,61 @@ func _check_scene() -> void:
 	_key(KEY_TAB)
 	_key(KEY_TAB)
 	_key(KEY_ENTER)
+	await process_frame
+	if not stage._choosing_starter or stage.endless != null:
+		_fail("The title should open the starter picker without starting combat.")
+		return
+	_key(KEY_LEFT)
+	if get_root().gui_get_focus_owner() != stage.cover_copy.get_node_or_null("EndlessStarter0"):
+		_fail("The starter picker did not follow arrow focus.")
+		return
+	_key(KEY_3)
+	_key(KEY_F)
+	if stage._starter_index != 0 or stage.endless != null:
+		_fail("A rebound instrument key should change the preview only.")
+		return
+	var bells_card := stage.cover_copy.get_node("EndlessStarter2") as Button
+	var suona_card := stage.cover_copy.get_node("EndlessStarter1") as Button
+	_move_pointer(_button_center(bells_card))
+	_move_pointer(_button_center(suona_card))
+	if stage._starter_index != 1 or not stage._starter_outlines[1].visible or stage._starter_outlines[2].visible \
+			or not suona_card.has_focus() or (suona_card.get_theme_stylebox("hover") as StyleBoxTexture).texture != stage._seal_paper:
+		_fail("Hover should move the preview, red finish and outline together.")
+		return
+	_move_pointer(Vector2(780, 640))
+	if stage._starter_index != 1 or stage.endless != null:
+		_fail("Leaving a plaque should keep its selection without committing.")
+		return
+	var repeat := InputEventKey.new()
+	repeat.keycode = KEY_ENTER
+	repeat.physical_keycode = KEY_ENTER
+	repeat.pressed = true
+	repeat.echo = true
+	root.push_input(repeat, true)
+	if stage.endless != null:
+		_fail("Holding Enter opened a run through key repeat.")
+		return
+	_key(KEY_TAB)
+	_key(KEY_TAB)
+	_key(KEY_TAB)
+	if not stage._starter_back.has_focus():
+		_fail("Tab must reach the return action.")
+		return
+	_key(KEY_ENTER)
+	if stage._choosing_starter or stage.endless != null:
+		_fail("Enter on the return action launched the game.")
+		return
+	_click(_button(stage.cover_copy, "无尽模式"))
+	await process_frame
+	_key(KEY_ESCAPE)
+	if stage._choosing_starter or stage.endless != null:
+		_fail("Esc should cancel starter selection.")
+		return
+	_click(_button(stage.cover_copy, "无尽模式"))
+	await process_frame
+	_key(KEY_LEFT)
+	_key(KEY_RIGHT)
+	_key(KEY_ENTER)
 	if stage.model.state != Model.State.PREPARE or stage.cover.visible or stage.endless == null:
 		_fail("Starting a round failed to show the playable scene.")
 		return
@@ -182,12 +248,26 @@ func _check_scene() -> void:
 	if stage.model.equipped != 0 or stage.model.notes != 0:
 		_fail("The unlocked pipa did not equip via the rebound key.")
 		return
+	stage.endless.experience = stage.endless.needed()
+	stage.model.state = Model.State.CHOOSE
+	stage._arena_state_changed()
+	_key(KEY_F)
+	await process_frame
+	_key(KEY_RIGHT)
+	_key(KEY_ENTER)
+	if stage.endless.branch_name(0) != "回弦" or stage.endless.ranks[0] != 1 or stage.model.state != Model.State.FIGHT:
+		_fail("Keyboard confirmation did not lock the highlighted pipa branch.")
+		return
 	stage.model.state = Model.State.LOST
 	stage._arena_state_changed()
 	for node in stage.cover_copy.get_children():
 		if node is Button and node.text == "再来一局":
 			_click(node)
 			break
+	if not stage._choosing_starter or stage._starter_index != 1 or stage.endless != null:
+		_fail("Replay should preview the previous starting instrument.")
+		return
+	_key(KEY_ENTER)
 	if stage.endless.level != 1 or stage.endless.unlocked != PackedByteArray([0, 1, 0]) or stage.endless.stamina != 5:
 		_fail("Restart did not reset the round.")
 		return
@@ -216,7 +296,7 @@ func _check_saved_preferences(config_path: String) -> bool:
 	root.add_child(stage)
 	await create_timer(0.15).timeout
 	var restored: bool = stage.muted and stage.sound_button.text == "声音关" \
-		and stage.preferences.volumes == [100, 40, 65] and Engine.max_fps == 60 \
+		and stage.preferences.volumes == [100, 40, 65, 55] and Engine.max_fps == 60 \
 		and not stage.preferences.vsync and stage.preferences.keys[5] == KEY_F \
 		and (not native or stage.fullscreen and root.mode == Window.MODE_FULLSCREEN)
 	stage.queue_free()
