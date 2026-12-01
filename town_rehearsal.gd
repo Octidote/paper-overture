@@ -8,6 +8,8 @@ enum State { STREET, DEMO, RESPONSE, WALK_RESPONSE, COUNT_IN, OUTRO, BOW, WON }
 enum Voice { PIPA, SUONA, BELLS, CLAPPER, DRUM, REST, OPEN, ECHO }
 enum Venue { TEA, INN, ALLEY, STONE_LAMP, STAGE }
 
+signal phrase_started(cue: int, offset: float)
+
 const START := Vector2(4621, 14)
 const STREET_START := 4550.0
 const STREET_END := 7525.0
@@ -24,12 +26,14 @@ const CHARTS := [
 	[Voice.DRUM, Voice.OPEN, Voice.CLAPPER, Voice.OPEN, Voice.DRUM, Voice.REST, Voice.CLAPPER, Voice.OPEN],
 ]
 const PITCHES := [
-	[0, 0, 0, 0],
-	[0, 0, 0, 0, 0, 7, 0, 12],
-	[0, 2, 4, 0, 0, 5, 0, 7],
-	[0, 2, 0, 4, 0, 7, 0, 9],
-	[0, 7, 0, 9, 0, 0, 0, 12],
+	[0, 0, 0, 62],
+	[0, 65, 0, 0, 0, 67, 0, 62],
+	[0, 65, 67, 0, 0, 65, 0, 62],
+	[0, 67, 0, 65, 0, 60, 0, 62],
+	[0, 65, 0, 67, 0, 0, 0, 62],
 ]
+const COUNT_IN_CUE := 5
+const OUTRO_CUE := 6
 const ECHO_SLOT := 1
 const PICKUP_BEATS := 4
 const BOW_TIME := 1.55
@@ -51,7 +55,7 @@ var recruited := false
 var lanterns := 0
 var tea_demo_seen: bool
 var picks: Dictionary[int, int] = {}
-# Each note carries its sound and its pitch offset in semitones.
+# Instrument events carry their MIDI pitch; percussion has no pitch.
 var notes: Array[Vector2i] = []
 var message := ""
 var message_until := 0.0
@@ -201,6 +205,8 @@ func _tick_beat() -> void:
 		if _next_beat == PICKUP_BEATS:
 			_enter_section(State.RESPONSE, PICKUP_BEATS)
 		else:
+			if _next_beat == 0:
+				phrase_started.emit(COUNT_IN_CUE, clock)
 			notes.append(Vector2i(Voice.CLAPPER, 0))
 			_next_beat += 1
 			lanterns = _next_beat
@@ -215,6 +221,9 @@ func _tick_beat() -> void:
 				_enter_section(State.BOW, beats.size())
 				return
 	var slot := posmod(_next_beat, beats.size())
+	if slot == 0:
+		var cue := OUTRO_CUE if state == State.OUTRO else int(stop)
+		phrase_started.emit(cue, clock - _next_beat * Model.BEAT)
 	var voice: int = beats[slot]
 	if voice == Voice.OPEN and state == State.DEMO:
 		notes.append(Vector2i(Voice.CLAPPER, 0))

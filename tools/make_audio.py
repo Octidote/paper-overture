@@ -96,12 +96,7 @@ BELL_ATTACKS = (
 )
 
 
-def stage_pipa(time, take, strength, performance):
-    if performance:
-        stroke = string_note(time, D4, take, strength)
-        if take == 2:
-            stroke += 0.52 * string_note(time - 0.088, D4, 0, strength)
-        return 0.78 * stroke
+def stage_pipa(time, take, strength):
     strokes = sum(gain * string_note(time - offset, note, take, strength) for offset, note, gain in PIPA_ATTACKS[take])
     if strength == 2:
         root = PIPA_ATTACKS[take][0][1]
@@ -109,9 +104,8 @@ def stage_pipa(time, take, strength, performance):
     return strokes
 
 
-def stage_suona(time, take, strength, performance):
-    # The chart voices hold one pitch; the longer combat calls glide in opposite directions.
-    start, end, glide = (D4, D4, 0.12) if performance else (
+def stage_suona(time, take, strength):
+    start, end, glide = (
         (F3, F3, 0.08), (A3, D4, 0.137), (F4, D4, 0.157),
     )[take]
     onset, sustain, slope, brightness, air, vibrato = (
@@ -119,9 +113,9 @@ def stage_suona(time, take, strength, performance):
         (0.014, 0.187, 18.0, 0.82, 0.040, 0.014),
         (0.019, 0.248, 13.0, 0.67, 0.069, 0.049),
     )[take]
-    phrase = sustain + (0.022 if performance else 0.018 * strength)
+    phrase = sustain + 0.018 * strength
     body = min(1.0, time / onset) * (0.84 + 0.16 * math.exp(-time * 8))
-    release = math.exp(-max(0.0, time - phrase) * (slope * 0.82 if performance else slope))
+    release = math.exp(-max(0.0, time - phrase) * slope)
     u = min(1.0, time / glide)
     pitch_cycles = start * u * glide + (end - start) * glide * u**3 * (1.0 - 0.5 * u)
     pitch_cycles += end * max(0.0, time - glide)
@@ -158,12 +152,7 @@ def bell_note(time, frequency, take, strength):
     return (0.86 + strength * 0.065) * metal + (0.78 + strength * 0.19) * mallet + resonance
 
 
-def stage_bells(time, take, strength, performance):
-    if performance:
-        tone = bell_note(time, D4, (1, 0, 2)[take], strength)
-        if take == 2:
-            tone += 0.49 * bell_note(time - 0.098, D4, 1, strength)
-        return tone
+def stage_bells(time, take, strength):
     return sum(gain * bell_note(time - offset, note, take, strength) for offset, note, gain in BELL_ATTACKS[take])
 
 
@@ -175,25 +164,54 @@ def sleeve_sound(time, catching):
     return (0.26 * wool + thump) * travel
 
 
-def write_instruments(action=True, performance=True):
+def boss_board_contact(time, landing):
+    tap = soft_grain(time, 3) * math.exp(-time * 108.0)
+    frequency = 70 if landing else 93
+    decay = 15.0 if landing else 31.0
+    body = (0.72 * sine(frequency, time) + 0.24 * sine(147, time)) * math.exp(-time * decay)
+    wood = (0.15 * sine(287, time) + 0.078 * sine(461, time)) * math.exp(-time * 51.0)
+    return body + wood + tap * (0.29 if landing else 0.40)
+
+
+def boss_sweep_foley(time):
+    frame = round(time * RATE)
+    coarse = (grain(frame // 7) + 2 * grain(frame // 7 - 1) + grain(frame // 7 - 2)) * 0.25
+    fabric = 0.82 * coarse + 0.18 * soft_grain(time, 5)
+    rise = min(1.0, time / 0.037)
+    envelope = rise * math.exp(-max(0.0, time - 0.037) * 13.0)
+    return envelope * (fabric * 0.50 + 0.12 * sine(107 - 60 * time, time))
+
+
+def boss_paper_foley(time):
+    frame = round(time * RATE)
+    edge = 0.75 * grain(frame) - 0.30 * grain(frame - 1)
+    crackle = sum(math.exp(-(time - offset) * decay) * gain
+                  for offset, decay, gain in ((0.0, 81, 0.53), (0.011, 96, 0.27), (0.021, 97, 0.16))
+                  if time >= offset)
+    fold = 0.16 * sine(418, time) * math.exp(-time * 51.0)
+    return edge * crackle + fold
+
+
+def write_boss_foley():
+    write_clip("boss-land", 0.32, lambda t: boss_board_contact(t, True), release=0.077, target_rms=0.20)
+    write_clip("boss-step", 0.14, lambda t: boss_board_contact(t, False), release=0.036, target_rms=0.17)
+    write_clip("boss-sweep", 0.32, boss_sweep_foley, release=0.060, target_rms=0.19)
+    write_clip("boss-paper", 0.15, boss_paper_foley, release=0.035, target_rms=0.16)
+
+
+def write_instruments():
     voices = (
-        ("pipa", stage_pipa, 0.55, 0.67, 0.088, 0.079),
-        ("suona", stage_suona, 0.47, 0.59, 0.119, 0.139),
-        ("bells", stage_bells, 0.96, 1.09, 0.104, 0.099),
+        ("pipa", stage_pipa, 0.55, 0.088),
+        ("suona", stage_suona, 0.47, 0.119),
+        ("bells", stage_bells, 0.96, 0.104),
     )
-    for name, voice, combat_tail, performance_tail, action_rms, performance_rms in voices:
-        if action:
-            for strength, label in enumerate(("plain", "beat", "ensemble")):
-                for take, suffix in enumerate("abc"):
-                    asset = name if strength == 0 and take == 0 else f"{name}-{label}-{suffix}"
-                    write_clip(asset, combat_tail, lambda t: voice(t, take, strength, False),
-                               release=0.10, target_rms=action_rms * (1.0, 1.12, 1.23)[strength])
-        if performance:
-            for take, suffix in enumerate(("", "-b", "-c")):
-                write_clip(f"rehearsal-{name}{suffix}", performance_tail,
-                           lambda t: voice(t, take, 0, True), release=0.13, target_rms=performance_rms)
-    if action:
-        write_clip("bells-echo", 0.35, lambda t: bell_note(t, D3, 0, 0), release=0.12, target_rms=0.094)
+    for name, voice, combat_tail, action_rms in voices:
+        for strength, label in enumerate(("plain", "beat", "ensemble")):
+            for take, suffix in enumerate("abc"):
+                asset = name if strength == 0 and take == 0 else f"{name}-{label}-{suffix}"
+                write_clip(asset, combat_tail, lambda t: voice(t, take, strength),
+                           release=0.10, target_rms=action_rms * (1.0, 1.12, 1.23)[strength])
+    write_clip("bells-echo", 0.35, lambda t: bell_note(t, D3, 0, 0), release=0.12, target_rms=0.094)
 
 
 def paper_hit(time):
@@ -297,7 +315,6 @@ def rehearsal_drum(time):
 def write_rehearsal():
     write_clip("rehearsal-clapper", 0.14, rehearsal_clapper)
     write_clip("rehearsal-drum", 0.46, rehearsal_drum)
-    write_instruments(action=False)
 
 
 def finale_reed(time, frequency, sustain):
@@ -384,12 +401,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--impact-only", action="store_true")
     parser.add_argument("--transition-only", action="store_true")
-    parser.add_argument("--rehearsal-only", action="store_true")
+    parser.add_argument("--rehearsal-only", action="store_true",
+                        help="Render the shared clapper and drum for make_rehearsal_audio.py.")
     parser.add_argument("--finale-only", action="store_true")
     parser.add_argument("--endless-only", action="store_true")
     parser.add_argument("--beat-only", action="store_true")
     parser.add_argument("--instruments-only", action="store_true")
+    parser.add_argument("--boss-foley-only", action="store_true")
     args = parser.parse_args()
+    if args.boss_foley_only:
+        write_boss_foley()
+        raise SystemExit(0)
     if args.instruments_only:
         write_instruments()
         write_clip("boss-sleeve-open", 0.21, lambda t: sleeve_sound(t, False))
@@ -410,10 +432,11 @@ if __name__ == "__main__":
     if not args.impact_only and not args.transition_only:
         write_clip("backing", 15.0, backing)
         write_clip("arena-beat", 15.0, arena_beat)
-        write_instruments(performance=False)
+        write_instruments()
         write_clip("boss-sleeve-open", 0.21, lambda t: sleeve_sound(t, False))
         write_clip("boss-sleeve-block", 0.16, lambda t: sleeve_sound(t, True))
         write_clip("impact", 0.16, lambda t: 0.34 * drum(t, False))
+        write_boss_foley()
         write_rehearsal()
         write_finale()
     if not args.transition_only:

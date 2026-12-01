@@ -18,6 +18,7 @@ const TOWN_CHEST_AUDIO = preload("res://assets/chest-drop.wav")
 const FINALE_AUDIO = preload("res://assets/boss-finale.wav")
 const Escort = preload("res://escort_run.gd")
 const Rehearsal = preload("res://town_rehearsal.gd")
+const RehearsalAudio = preload("res://rehearsal_audio.gd")
 const RehearsalScore = preload("res://rehearsal_score.gd")
 const Glyph = preload("res://instrument_glyph.gd")
 const CurtainBoss = preload("res://curtain_boss.gd")
@@ -118,7 +119,10 @@ var boss_wipe: AudioStreamPlayer
 var boss_drum: AudioStreamPlayer
 var boss_clapper: AudioStreamPlayer
 var boss_land: AudioStreamPlayer
-var rehearsal_audio: Array[AudioStreamPlayer] = []
+var boss_step: AudioStreamPlayer
+var boss_sweep: AudioStreamPlayer
+var boss_paper: AudioStreamPlayer
+var rehearsal_audio := RehearsalAudio.new()
 var rehearsal_panel: RehearsalScore
 var _seal_paper := _atlas_piece(OPERA_UI, VERMILION_ART)
 var _jade_paper := _atlas_piece(OPERA_UI, JADE_ART)
@@ -223,6 +227,7 @@ func _ready() -> void:
 	add_child(arena)
 	add_child(hud)
 	hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.theme = _tooltip_theme()
 	hud.draw.connect(_draw_chest_hud)
 	_build_hud()
 	chapter_transition.stage_at = STAGE_AT
@@ -430,6 +435,7 @@ func _build_audio() -> void:
 	add_child(drum)
 	add_child(soundtrack)
 	add_child(instrument_audio)
+	add_child(rehearsal_audio)
 	lamp_audio = _clip("impact", -8.0, 2)
 	chapter_audio = _clip("chapter-transition", -3.0, 1)
 	escort_audio = _clip("wood-chain", -7.0, 1)
@@ -437,11 +443,12 @@ func _build_audio() -> void:
 	boss_wipe = _clip("chapter-wing", -8.0, 1)
 	boss_drum = _clip("rehearsal-drum", -6.0, 2, &"Beat")
 	boss_clapper = _clip("rehearsal-clapper", -9.0, 2, &"Beat")
-	boss_land = _clip("chest-drop", -16.0, 1)
+	boss_land = _clip("boss-land", -8.0, 1)
+	boss_step = _clip("boss-step", -15.0, 1)
+	boss_sweep = _clip("boss-sweep", -11.0, 1)
+	boss_paper = _clip("boss-paper", -12.0, 1)
 	boss_open_audio = _clip("boss-sleeve-open", -7.0, 1)
 	boss_guard_audio = _clip("boss-sleeve-block", -5.0, 1)
-	for pair in [["rehearsal-clapper", -9.0], ["rehearsal-drum", -6.0]]:
-		rehearsal_audio.append(_clip(pair[0], pair[1], 2))
 	add_child(impact_audio)
 
 func _soundtrack_cue() -> Soundtrack.Cue:
@@ -474,12 +481,14 @@ func _drum_resume() -> void:
 	var delay := clampf(AudioServer.get_time_to_next_mix() + AudioServer.get_output_latency(), 0.0, 0.16)
 	drum.play(fposmod(model.phase + accumulator + delay, 15.0))
 
-func _stop_audio() -> void:
+func _stop_audio(keep_rehearsal := false) -> void:
 	drum.stop()
 	chapter_audio.stop()
 	instrument_audio.stop()
-	for player in rehearsal_audio + [lamp_audio, escort_audio, boss_snap, boss_wipe,
-			boss_drum, boss_clapper, boss_land, boss_open_audio, boss_guard_audio]:
+	if not keep_rehearsal:
+		rehearsal_audio.stop()
+	for player in [lamp_audio, escort_audio, boss_snap, boss_wipe,
+			boss_drum, boss_clapper, boss_land, boss_step, boss_sweep, boss_paper, boss_open_audio, boss_guard_audio]:
 		player.stop()
 		player.stream_paused = false
 	impact_audio.stop()
@@ -491,7 +500,7 @@ func _toggle_sound() -> void:
 	if is_instance_valid(settings_sound):
 		settings_sound.text = _sound_text()
 	if muted:
-		_stop_audio()
+		_stop_audio(rehearsal != null)
 	elif _live():
 		_drum_resume()
 	_sync_soundtrack()
@@ -740,6 +749,7 @@ func _prepare_rehearsal(keep_transition := false) -> void:
 	_reset_run(keep_transition)
 	mode = Mode.STORY
 	rehearsal = Rehearsal.new(_tea_demo_seen)
+	rehearsal.phrase_started.connect(rehearsal_audio.play_phrase)
 	model.state = Model.State.FIGHT
 	model.position = rehearsal.position
 	model.aim = rehearsal.direction
@@ -1036,14 +1046,12 @@ func _pause() -> void:
 	if boss != null:
 		instrument_audio.set_paused(paused)
 		for voice in [boss_snap, boss_wipe, lamp_audio, boss_drum, boss_clapper, boss_land,
-				boss_open_audio, boss_guard_audio]:
+				boss_step, boss_sweep, boss_paper, boss_open_audio, boss_guard_audio]:
 			voice.stream_paused = paused
 	elif rehearsal == null:
 		_stop_audio()
 	else:
-		instrument_audio.set_paused(paused)
-		for voice in rehearsal_audio:
-			voice.stream_paused = paused
+		rehearsal_audio.set_paused(paused)
 	_reset_clock()
 	if not paused:
 		_drum_resume()
@@ -1255,6 +1263,19 @@ func _flat_box(fill: Color, border: Color, width: int) -> StyleBoxFlat:
 	box.set_border_width_all(width)
 	box.set_corner_radius_all(4)
 	return box
+
+func _tooltip_theme() -> Theme:
+	var skin := Theme.new()
+	var panel := _flat_box(Color("#1c3128"), COPPER.darkened(0.14), 1)
+	panel.set_content_margin(SIDE_LEFT, 12)
+	panel.set_content_margin(SIDE_RIGHT, 12)
+	panel.set_content_margin(SIDE_TOP, 6)
+	panel.set_content_margin(SIDE_BOTTOM, 6)
+	skin.set_stylebox(&"panel", &"TooltipPanel", panel)
+	skin.set_font(&"font", &"TooltipLabel", font_title)
+	skin.set_font_size(&"font_size", &"TooltipLabel", 20)
+	skin.set_color(&"font_color", &"TooltipLabel", PAPER)
+	return skin
 
 func _build_chapter_overlay() -> void:
 	chapter_dialogue.body_font = font_main
@@ -2064,8 +2085,15 @@ func _play_boss_events() -> void:
 				boss_drum.play()
 			CurtainBoss.Cue.CLAPPER:
 				boss_clapper.play()
+				if event.y == CurtainBoss.Attack.SWEEP:
+					boss_sweep.play()
+				else:
+					boss_paper.play()
 			CurtainBoss.Cue.LAND:
 				boss_land.play()
+			CurtainBoss.Cue.FOOTSTEP:
+				boss_step.pitch_scale = 0.94 if event.y == 0 else 1.06
+				boss_step.play()
 			CurtainBoss.Cue.SWEEP_LOCK:
 				boss_wipe.play()
 			CurtainBoss.Cue.SNAP:
@@ -2121,12 +2149,8 @@ func _process_rehearsal(delta: float) -> void:
 
 func _play_rehearsal_notes(delta: float) -> void:
 	arena.animate_rehearsal_notes(delta)
-	if not muted:
-		for note in rehearsal.notes:
-			if note.x <= Rehearsal.Voice.BELLS:
-				instrument_audio.play_note(note.x, note.y)
-			else:
-				rehearsal_audio[note.x - Rehearsal.Voice.CLAPPER].play()
+	for note in rehearsal.notes:
+		rehearsal_audio.play_note(note)
 	rehearsal.notes.clear()
 
 func _escort_feedback(kind: String) -> void:

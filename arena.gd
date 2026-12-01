@@ -501,7 +501,7 @@ func _draw_rehearsal() -> void:
 	_rehearsal_art.draw_curtains(rehearsal, Vector2(TownStreet.FRAME))
 	var handoff := rehearsal.curtain_handoff()
 	if handoff > 0.0:
-		CurtainBossArt.curtains(self, 0.0, handoff)
+		CurtainBossArt.RevealArt.curtain(self, 0.0, handoff)
 
 func _draw_rehearsal_actor(actor: Dictionary) -> void:
 	var index: int = actor.kind

@@ -84,6 +84,8 @@ func _run() -> void:
 	_check(not music.playing and not stage.drum.playing, "Chapter three owns its performance audio")
 	_check_instrument_voices(stage)
 	stage._start_boss(true)
+	_check(not stage.rehearsal_audio._notes[0].playing and not stage.rehearsal_audio._music[0].playing,
+		"Leaving the rehearsal stops its accompaniment and instrument tails")
 	_step(stage)
 	_check(not music.playing, "Reveal starts without battle music")
 	stage.boss.tick(Boss.INTRO_TIME + 0.01, Vector2.ZERO)
@@ -95,6 +97,7 @@ func _run() -> void:
 	_check(stage.boss_clapper.bus == &"Beat" and stage.boss_drum.bus == &"Beat" and stage.boss_snap.bus == &"Effects",
 		"Boss timing cues and the parry effect have independent buses")
 	await _check_loop(music)
+	_check_boss_foley(stage)
 	stage._begin_boss_finale()
 	_step(stage)
 	_check(not music.playing, "Finale owns its soundtrack")
@@ -124,12 +127,37 @@ func _run() -> void:
 	await process_frame
 	quit(1 if failures else 0)
 
+func _check_boss_foley(stage: Node) -> void:
+	var cues := [stage.boss_land, stage.boss_step, stage.boss_sweep, stage.boss_paper]
+	for player in cues:
+		_check(player.stream != null and player.bus == &"Effects", "Boss attack and step cues use the effects bus")
+	stage.boss.events.append(Vector2i(Boss.Cue.LAND, 0))
+	stage.boss.events.append(Vector2i(Boss.Cue.FOOTSTEP, 1))
+	stage.boss.events.append(Vector2i(Boss.Cue.CLAPPER, Boss.Attack.SWEEP))
+	stage._play_boss_events()
+	_check(stage.boss_land.playing and stage.boss_step.playing and stage.boss_sweep.playing
+		and stage.boss_clapper.playing and not stage.boss_paper.playing, "Landing, steps and the sweep use distinct cues")
+	stage.boss.events.append(Vector2i(Boss.Cue.CLAPPER, Boss.Attack.PAPER))
+	stage._play_boss_events()
+	_check(stage.boss_paper.playing, "The paper throw layers a crisp cue on the clapper beat")
+	stage._lose_focus()
+	for player in cues:
+		_check(player.stream_paused, "All the Boss effects pause on focus loss")
+	stage._gain_focus()
+	stage._pause()
+	stage._toggle_sound()
+	for player in cues:
+		_check(not player.playing, "All the Boss effects stop when muted")
+	stage.boss.events.append(Vector2i(Boss.Cue.CLAPPER, Boss.Attack.PAPER))
+	stage._play_boss_events()
+	_check(not stage.boss_paper.playing, "A muted throw starts no playback")
+	stage._toggle_sound()
+
 func _check_instrument_voices(stage: Node) -> void:
 	var instruments = stage.instrument_audio
 	instruments._random.seed = 231208
 	for index in range(3):
 		var action = instruments._action[index]
-		var note = instruments._rehearsal[index]
 		instruments.play_action(index, false, false)
 		instruments.play_action(index, false, false)
 		_check(action._players[0].playing and action._players[1].playing
@@ -138,20 +166,44 @@ func _check_instrument_voices(stage: Node) -> void:
 		_check(action._players[2].stream.resource_path.contains("-beat-"), "Timed attacks select the accent")
 		instruments.play_action(index, true, true)
 		_check(action._players[0].stream.resource_path.contains("-ensemble-"), "Ensemble accents stay within the voice limit")
-		instruments.play_note(index, 7)
-		instruments.play_note(index, 7)
-		_check(note._players[0].stream != note._players[1].stream and note._players[0].playing and note._players[1].playing
-			and is_equal_approx(note._players[1].pitch_scale, pow(2.0, 7.0 / 12.0)), "Rehearsal alternates takes at the chart pitch")
 		_check_take_cycles(action, 4)
-		_check_take_cycles(note, 2)
+	var band = stage.rehearsal_audio
+	var run = stage.rehearsal
+	run.position = run.destination()
+	_check(run.interact(), "The first venue starts the phrase clock")
+	run.tick(Model.BEAT, Vector2.ZERO)
+	stage._play_rehearsal_notes(0.0)
+	_check(band._music[0].playing and band._music[0].bus == &"Music"
+		and band._music[0].stream.resource_path.ends_with("/tea.wav"),
+		"The first chart beat starts the tea house backing on the music bus")
+	_check(band._beats[0].playing and band._beats[0].bus == &"Beat", "The clapper uses the separate beat bus")
+	band.play_note(Vector2i(0, 62))
+	band.play_note(Vector2i(1, 67))
+	band.play_note(Vector2i(2, 65))
+	var note = band._notes[0]
+	_check(note.playing and note.bus == &"Effects" and is_equal_approx(note.pitch_scale, 1.0)
+		and note.stream.resource_path.ends_with("/pipa-62.wav")
+		and band._notes[1].stream.resource_path.ends_with("/suona-67.wav")
+		and band._notes[2].stream.resource_path.ends_with("/bells-65.wav"),
+		"Each pitch loads its own sample and overlapping notes keep their tails")
+	band.play_phrase(0, 0.0)
+	_check(band._music[0].playing and band._music[1].playing,
+		"The next cycle can start over the previous backing tail")
 	stage._pause()
-	_check(instruments._rehearsal[0]._players[0].stream_paused, "Pausing rehearsal freezes the instrument tail")
+	_check(note.stream_paused and band._music[0].stream_paused and band._beats[0].stream_paused,
+		"Pausing freezes all three rehearsal stems")
 	stage._pause()
-	_check(not instruments._rehearsal[0]._players[0].stream_paused, "Resuming releases the same tail")
+	_check(not note.stream_paused and not band._music[0].stream_paused, "Resuming releases the same stems")
+	stage._lose_focus()
+	_check(stage.paused and note.stream_paused and band._music[0].stream_paused, "Losing focus pauses the phrase")
+	stage._gain_focus()
+	stage._pause()
 	stage._toggle_sound()
-	_check(not instruments._rehearsal[0]._players[0].playing and not instruments._action[0]._players[0].playing,
-		"Mute stops both instrument banks")
+	_check(AudioServer.is_bus_mute(0) and band._music[0].playing and not instruments._action[0]._players[0].playing,
+		"Mute silences the active phrase without resetting its position")
 	stage._toggle_sound()
+	_check(not AudioServer.is_bus_mute(0) and band._music[0].playing,
+		"Unmuting keeps the same active accompaniment")
 	var bells = instruments._action[2]
 	var previous: int = bells._last_take
 	instruments.play_bell_echo()

@@ -195,8 +195,8 @@ func _check_boss_reveal(check_inputs: bool) -> void:
 		var paused_at := reveal.age
 		stage._lose_focus()
 		stage._process_boss(0.1)
-		_check(stage.paused and reveal.age == paused_at and (not sound or stage.boss_wipe.stream_paused),
-			"Losing focus freezes the reveal and its curtain cue")
+		_check(stage.paused and reveal.age == paused_at and not stage.boss_wipe.playing,
+			"Losing focus before the pull freezes the closed reveal without firing the curtain cue")
 		stage._gain_focus()
 		_click(_find_button(stage.cover_copy, "继续"))
 		stage._process_boss(0.1)
@@ -204,7 +204,19 @@ func _check_boss_reveal(check_inputs: bool) -> void:
 		for index in range(3):
 			stage._process_boss(0.1)
 		await _frame("boss-curtain-opening")
-	for index in range(12):
+		for index in range(ceili(Boss.CURTAIN_PULL_TIME / Model.STEP) + 1):
+			if reveal.age >= Boss.CURTAIN_PULL_TIME:
+				break
+			stage._process_boss(Model.STEP)
+		_check(not sound or stage.boss_wipe.playing, "The curtain sounds when the performer pulls outward")
+		paused_at = reveal.age
+		stage._lose_focus()
+		stage._process_boss(0.1)
+		_check(stage.paused and reveal.age == paused_at and (not sound or stage.boss_wipe.stream_paused),
+			"Losing focus during the pull freezes the cue and the hands")
+		stage._gain_focus()
+		_click(_find_button(stage.cover_copy, "继续"))
+	for index in range(ceili(Boss.INTRO_TIME / 0.1) + 1):
 		stage._process_boss(0.1)
 	_check(reveal.phase == Boss.Phase.AWAIT_CHALLENGE and stage.cover.visible, "The question appears after the curtain clears")
 	if not check_inputs:
@@ -379,7 +391,7 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 		stage._process_rehearsal(0.0)
 		if not echo_notes.is_empty():
 			break
-	_check(echo_notes == [Vector2i(voices[1], 2)], "The stone lamp echoes the exact alley timbre and pitch")
+	_check(echo_notes == [Vector2i(voices[1], 65)], "The stone lamp echoes the exact alley timbre and pitch")
 	if check_inputs:
 		await _frame("street-echo")
 	_hold_forward(true)
@@ -493,7 +505,7 @@ func _play_arrangement(voices: Array[int], check_inputs: bool) -> Array[Vector2i
 				await _frame("lit-stage")
 		if run.state == Run.State.WON:
 			break
-	var expected := [drum, Vector2i(voices[2], 7), clap, Vector2i(voices[1], 9), drum, clap, Vector2i(voices[0], 12)]
+	var expected := [drum, Vector2i(voices[2], 65), clap, Vector2i(voices[1], 67), drum, clap, Vector2i(voices[0], 62)]
 	_check(outro == expected and absf(last_lantern_at - 7.0 * Model.BEAT) < 2.0 * Model.STEP,
 		"The full outro uses the live arrangement and lights the eighth lantern on the last beat")
 	_check(run.state == Run.State.WON and run.lanterns == 8 and saw_lit_bow,

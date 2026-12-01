@@ -5,9 +5,11 @@ const Model = preload("res://stage_model.gd")
 enum Phase { REVEAL, AWAIT_CHALLENGE, READY, MASK, UNMASK, SLEEVES, CODA, WON, LOST }
 enum Attack { SWEEP, PAPER }
 enum Action { ENTER, APPROACH, WINDUP, STRIKE, CHANGE, RECOVER, OPEN, STAGGER }
-enum Cue { DRUM, CLAPPER, SNAP, HURT, CURTAIN, PAPER_BREAK, GRAZE, LAND, SWEEP_LOCK, OPENING }
+enum Cue { DRUM, CLAPPER, SNAP, HURT, CURTAIN, PAPER_BREAK, GRAZE, LAND, SWEEP_LOCK, OPENING, FOOTSTEP }
 
-const INTRO_TIME := 1.06
+const INTRO_TIME := 1.45
+const CURTAIN_PULL_TIME := 0.72
+const CURTAIN_RELEASE_TIME := 1.00
 const READY_TIME := 2.0 * Model.BEAT
 const MASK_FOLDS := 3
 const SLEEVE_COUNT := 2
@@ -23,6 +25,7 @@ const ENTRY_TIME := 0.55
 const APPROACH_TIME := 0.60
 const APPROACH_RANGE := 120.0
 const APPROACH_SPEED := 205.0
+const STRIDE_DISTANCE := 48.0
 const SWEEP_WINDUP := 2.0 * Model.BEAT
 const SWEEP_LOCK := 0.62
 const SWEEP_TIME := 0.35
@@ -115,7 +118,6 @@ var _guarded_shots: Dictionary[int, bool] = {}
 func _init(battle: Model, confirm_after_reveal := false) -> void:
 	model = battle
 	_confirm_after_reveal = confirm_after_reveal
-	events.append(Vector2i(Cue.CURTAIN, 0))
 
 func accept_challenge() -> bool:
 	if phase != Phase.AWAIT_CHALLENGE:
@@ -184,15 +186,25 @@ func fire(aim: Vector2, fraction: float) -> Model.Shot:
 func tick(dt: float, movement := Vector2.ZERO) -> void:
 	if phase in [Phase.AWAIT_CHALLENGE, Phase.WON, Phase.LOST]:
 		return
+	var previous_age := age
+	age += dt
+	if phase == Phase.REVEAL:
+		if previous_age < CURTAIN_PULL_TIME and age >= CURTAIN_PULL_TIME:
+			events.append(Vector2i(Cue.CURTAIN, 0))
+		if age >= INTRO_TIME:
+			_enter(Phase.AWAIT_CHALLENGE if _confirm_after_reveal else Phase.READY)
+			if phase == Phase.READY:
+				events.append(Vector2i(Cue.DRUM, 0))
+		return
 	var previous := time
 	time += dt
-	age += dt
 	model.time = time
 	model.phase = time
 	if can_move() and floori(previous / Model.BEAT) != floori(time / Model.BEAT):
 		events.append(Vector2i(Cue.DRUM, 0))
 	var old_position := position
 	var old_feet := boss_feet
+	var approaching := fighting() and action == Action.APPROACH
 	if can_move():
 		position = (position + movement.limit_length() * Model.PLAYER_SPEED * dt).clamp(PLAY_AREA.position, PLAY_AREA.end)
 	model.position = position
@@ -216,15 +228,17 @@ func tick(dt: float, movement := Vector2.ZERO) -> void:
 			_begin_round(_stagger_end)
 	boss_feet = foot_at(time)
 	boss_motion = boss_feet - old_feet
+	var previous_step := floori(boss_stride / (STRIDE_DISTANCE * 0.5))
 	boss_stride += boss_motion.length()
+	if approaching and time - landed_at > 0.08:
+		var step := floori(boss_stride / (STRIDE_DISTANCE * 0.5))
+		if step > previous_step:
+			events.append(Vector2i(Cue.FOOTSTEP, step % 2))
 	while not bursts.is_empty() and time - bursts[0].stamp > SHARD_TIME:
 		bursts.pop_front()
 
 func _advance_phase() -> void:
 	match phase:
-		Phase.REVEAL:
-			if age >= INTRO_TIME:
-				_enter(Phase.AWAIT_CHALLENGE if _confirm_after_reveal else Phase.READY)
 		Phase.READY:
 			if age >= READY_TIME:
 				_enter(Phase.MASK)
@@ -278,7 +292,7 @@ func _advance_attack(previous: float, old_position: Vector2) -> void:
 		var strike_end := attack_at + SWEEP_END
 		if time >= strike_start and action == Action.WINDUP:
 			_set_action(Action.STRIKE, strike_start)
-			events.append(Vector2i(Cue.CLAPPER, 0))
+			events.append(Vector2i(Cue.CLAPPER, Attack.SWEEP))
 		var from := maxf(previous, strike_start)
 		var to := minf(time, strike_end)
 		if from <= to and not _attack_hurt:
@@ -301,7 +315,7 @@ func _advance_attack(previous: float, old_position: Vector2) -> void:
 		var launch := attack_at + PAPER_WINDUP
 		if time >= launch:
 			_set_action(Action.STRIKE, launch)
-			events.append(Vector2i(Cue.CLAPPER, 0))
+			events.append(Vector2i(Cue.CLAPPER, Attack.PAPER))
 			for lane in range(-1, 2):
 				var paper := FlyingPaper.new()
 				paper.origin = paper_origin
