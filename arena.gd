@@ -23,17 +23,26 @@ const REACTION_TIME := 0.12
 const LANDING_TIME := 0.22
 const CHEST = preload("res://assets/chest-stage.jpg")
 const PAPER_SHEET = preload("res://assets/chest-scenery.png")
+const PAPER_HILLS := Rect2(493, 177, 503, 199)
+const FLOOR_PAPER := Color("#303b31")
 const SCENERY := [
-	{"source": Rect2(120, 77, 300, 353), "foot": Vector2(235, 91), "size": Vector2(56, 73), "wave": 0, "edge": StageProjection.Edge.REAR, "delay": 0.11},
-	{"source": Rect2(493, 177, 503, 199), "foot": Vector2(497, 106), "size": Vector2(473, 86), "wave": 1, "edge": StageProjection.Edge.REAR, "delay": 0.18},
-	{"source": Rect2(1026, 101, 484, 313), "foot": Vector2(538, 105), "size": Vector2(177, 77), "wave": 3, "edge": StageProjection.Edge.REAR, "delay": 0.26},
-	{"source": Rect2(65, 494, 378, 488), "foot": Vector2(79, 209), "size": Vector2(91, 150), "wave": 1, "edge": StageProjection.Edge.LEFT, "delay": 0.45},
-	{"source": Rect2(541, 494, 381, 488), "foot": Vector2(880, 212), "size": Vector2(93, 153), "wave": 2, "edge": StageProjection.Edge.RIGHT, "delay": 0.31},
-	{"source": Rect2(952, 643, 577, 214), "foot": Vector2(487, 555), "size": Vector2(230, 31), "wave": 4, "edge": StageProjection.Edge.FRONT, "delay": 0.33},
+	{"source": Rect2(120, 77, 300, 353), "foot": Vector2(233, 83), "size": Vector2(57, 67),
+		"tint": Color("#bcad84"), "alpha": 0.87, "wave": -1, "delay": 0.04},
+	{"source": PAPER_HILLS, "foot": Vector2(507, 89), "size": Vector2(552, 76),
+		"tint": Color("#67899f"), "alpha": 0.58, "wave": -1, "delay": 0.16, "mirrored": true},
+	{"source": PAPER_HILLS, "foot": Vector2(452, 103), "size": Vector2(398, 67),
+		"tint": Color("#b3ad86"), "alpha": 0.88, "wave": 0, "delay": 0.12, "grounded": true},
+	{"source": Rect2(65, 494, 378, 488), "foot": Vector2(89, 196), "size": Vector2(72, 126),
+		"tint": Color("#c8b395"), "alpha": 0.88, "wave": 0, "delay": 0.44, "edge": StageProjection.Edge.LEFT},
+	{"source": Rect2(1026, 101, 484, 313), "foot": Vector2(739, 103), "size": Vector2(171, 78),
+		"tint": Color("#b6aa88"), "alpha": 0.88, "wave": 1, "delay": 0.29,
+		"edge": StageProjection.Edge.RIGHT, "grounded": true},
 ]
 
 var model: Model
 var projection := StageProjection.new()
+var _chest_light := _make_chest_light()
+var _chest_light_uvs := PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN])
 var _paper_waves := PaperWaves.new(self, projection)
 var _forest_view: ForestProjection
 var _forest: ForestArt
@@ -50,6 +59,7 @@ var attack_pose: Model.Shot
 var ui_font: Font
 var effects: Array[Dictionary] = []
 var _hit_reactions: Dictionary[int, Dictionary] = {}
+var _escort_hurt: Dictionary = {}
 var acting := false
 var cursor := Vector2.ZERO
 var show_cursor := false
@@ -163,15 +173,26 @@ func push_event(event: Dictionary) -> void:
 				break
 	elif event.kind == "hit":
 		_hit_reactions[event.monster_id] = event
+	elif event.kind == "escort_hurt":
+		_escort_hurt = event
 	event.age = 0.0
 	event.limit = 0.60 if event.kind in ["out", "chain", "shield", "lamp", "endless_lantern_burst"] else 0.32
 	if effects.size() >= 100:
 		effects.pop_front()
 	effects.append(event)
 
+func escort_hurt_strength() -> float:
+	if _escort_hurt.is_empty():
+		return 0.0
+	return 1.0 - smoothstep(0.025, 0.20, float(_escort_hurt.age))
+
+func holds_escort_result() -> bool:
+	return not _escort_hurt.is_empty() and _escort_hurt.charms_after == 0 and _escort_hurt.age < 0.24
+
 func clear_effects() -> void:
 	effects.clear()
 	_hit_reactions.clear()
+	_escort_hurt = {}
 
 func update_effects(delta: float) -> float:
 	if attack_pose != null and (attack_pose.age >= ATTACK_POSE_TIME or not model.shots.has(attack_pose)):
@@ -223,42 +244,75 @@ func _floor_disc(center: Vector2, radius: float, tint: Color) -> void:
 func _chest_band(top: float, height: float, source_y: float, source_height: float) -> void:
 	draw_texture_rect_region(CHEST, Rect2(0, top, 960, height), Rect2(0, source_y, 1672, source_height))
 
+static func _make_chest_light() -> GradientTexture2D:
+	var falloff := Gradient.new()
+	falloff.offsets = PackedFloat32Array([0.0, 0.30, 0.66, 1.0])
+	falloff.colors = PackedColorArray([Color.WHITE, Color(1, 1, 1, 0.67), Color(1, 1, 1, 0.22), Color(1, 1, 1, 0)])
+	var texture := GradientTexture2D.new()
+	texture.gradient = falloff
+	texture.width = 128
+	texture.height = 128
+	texture.fill = GradientTexture2D.FILL_RADIAL
+	texture.fill_from = Vector2(0.5, 0.5)
+	texture.fill_to = Vector2(1.0, 0.5)
+	return texture
+
+func _chest_glow(center: Vector2, size: Vector2, tint: Color) -> void:
+	draw_texture_rect(_chest_light, Rect2(center - size * 0.5, size), false, tint)
+
+func _draw_chest_floor() -> void:
+	var field := projection.field
+	var inset := field.grow(-65.0)
+	var inside := PackedVector2Array([inset.position, Vector2(inset.end.x, inset.position.y),
+		inset.end, Vector2(inset.position.x, inset.end.y)])
+	for index in range(inside.size()):
+		inside[index] = projection.to_screen(inside[index])
+	var wash := Color(FLOOR_PAPER, 0.34)
+	var clear := Color(FLOOR_PAPER, 0.0)
+	draw_colored_polygon(inside, wash)
+	for index in range(inside.size()):
+		var next := (index + 1) % inside.size()
+		draw_polygon(PackedVector2Array([projection.rim[index], projection.rim[next], inside[next], inside[index]]),
+			PackedColorArray([clear, clear, wash, wash]))
+
 func _draw_scenery(incoming: PackedVector2Array) -> void:
-	var warnings: Dictionary = {}
+	var rear_light := 1.0 - scenery_fold
+	_chest_glow(Vector2(485, 52), Vector2(785, 141), Color(0.035, 0.154, 0.166, 0.51 * rear_light))
+	_chest_glow(Vector2(226, 51), Vector2(157, 109), Color(0.08, 0.22, 0.24, 0.36 * rear_light))
+	var edges: Dictionary = {}
 	for target in incoming:
-		var at := projection.to_screen(target)
-		var edge := StageProjection.near_edge(target)
-		var closest := 0
-		var best := INF
-		for index in range(SCENERY.size()):
-			var prop: Dictionary = SCENERY[index]
-			var distance := at.distance_to(prop.foot) + (0.0 if prop.edge == edge else 220.0)
-			if distance < best:
-				best = distance
-				closest = index
-		warnings[closest] = true
-	for index in range(SCENERY.size()):
-		var prop: Dictionary = SCENERY[index]
-		var entrance := 0.16
-		var alpha := 0.55
-		if model.wave >= int(prop.wave):
-			entrance = 1.0
-			alpha = 0.90
-			if model.wave == int(prop.wave) and model.phase < Model.PREP:
-				var phase := clampf((model.phase - float(prop.delay)) / 0.63, 0.0, 1.0)
-				entrance = lerpf(0.16, 1.0, ease(phase, 0.38))
-				alpha = lerpf(0.55, 0.90, phase)
-		var warning := warnings.has(index)
-		var bend := sin(model.time * (24.0 if warning else 1.8) + float(prop.delay) * 9.0) * (0.065 if warning else 0.009)
-		var packing := smoothstep(float(prop.delay) * 0.30, 1.0, scenery_fold)
-		entrance *= lerpf(1.0, 0.035, packing)
-		alpha *= 1.0 - packing
-		bend += packing * (-0.28 if index % 2 == 0 else 0.28)
+		edges[StageProjection.near_edge(target)] = true
+	for prop: Dictionary in SCENERY:
+		var wave: int = prop.wave
+		if wave >= 0 and (model.practicing or model.state == Model.State.READY or model.wave < wave):
+			continue
+		var delay: float = prop.delay
+		var opening := 1.0
+		if model.wave == wave and model.state == Model.State.PREPARE:
+			opening = smoothstep(delay, delay + 0.69, model.phase)
+		var packing := smoothstep(delay * 0.52, 1.0, scenery_fold)
+		var alpha: float = prop.alpha * opening * (1.0 - packing)
+		if alpha <= 0.001:
+			continue
+		var rise := lerpf(0.15, 1.0, opening) * lerpf(1.0, 0.045, packing)
+		var edge: int = prop.get("edge", -1)
+		var warning := edges.has(edge)
+		var bend := packing * (-0.17 if prop.foot.x < 480.0 else 0.17)
+		if edge != -1:
+			bend += sin(model.time * (22.0 if warning else 2.1) + delay * 9.0) * (0.043 if warning else 0.008)
+		var foot: Vector2 = prop.foot
 		var sizes: Vector2 = prop.size
-		draw_set_transform(prop.foot, bend, Vector2(lerpf(0.78, 1.0, entrance), entrance))
-		var tone := Color(1.05, 0.95, 0.80, alpha + 0.10) if warning else Color(0.94, 0.93, 0.85, alpha)
-		draw_texture_rect_region(PAPER_SHEET, Rect2(Vector2(-sizes.x * 0.5, -sizes.y), sizes), prop.source, tone)
-	draw_set_transform(Vector2.ZERO)
+		if prop.get("grounded", false):
+			_chest_glow(foot + Vector2(0.0, 0.5), Vector2(sizes.x * 1.15, 14.0),
+				Color(0.025, 0.040, 0.036, alpha * 0.76))
+		var facing := -1.0 if prop.get("mirrored", false) else 1.0
+		var bounds := Rect2(Vector2(-sizes.x * 0.5, -sizes.y), sizes)
+		draw_set_transform(foot, bend, Vector2(facing, rise))
+		draw_texture_rect_region(PAPER_SHEET, Rect2(bounds.position + Vector2(2, 2), sizes), prop.source,
+			Color(0.075, 0.102, 0.093, alpha * 0.65))
+		var tone: Color = prop.tint
+		draw_texture_rect_region(PAPER_SHEET, bounds, prop.source, Color(tone.lightened(0.12) if warning else tone, alpha))
+		draw_set_transform(Vector2.ZERO)
 
 func _draw() -> void:
 	if endless != null:
@@ -291,6 +345,7 @@ func _draw() -> void:
 	if model == null:
 		_chest_band(470, 53, 646, 120)
 		return
+	_draw_chest_floor()
 	var incoming := model.incoming(0.66)
 	for effect in effects:
 		if effect.kind == "out" and StageProjection.near_edge(effect.position) == StageProjection.Edge.REAR:
@@ -318,7 +373,7 @@ func _draw() -> void:
 	for effect in effects:
 		if effect.kind != "out" or StageProjection.near_edge(effect.position) != StageProjection.Edge.REAR:
 			_draw_effect(effect)
-	_draw_play_prompt(Vector2(480, 102))
+	_draw_play_prompt(Vector2(480, 128))
 
 func _draw_chest_actor(actor: Dictionary) -> void:
 	match actor.kind:
@@ -350,6 +405,8 @@ func _draw_endless() -> void:
 	_endless_map.paint()
 	_draw_endless_mark()
 	var view := _endless_map.visible
+	var crowded := model.monsters.size() >= 24 or model.shots.filter(
+		func(shot: Model.Shot) -> bool: return not shot.lantern_burst and shot.is_propagating()).size() >= 5
 	var subjects := PackedVector2Array([model.position])
 	for drop in endless.drops:
 		if not view.grow(30.0).has_point(drop.position):
@@ -365,16 +422,8 @@ func _draw_endless() -> void:
 	for shot: EndlessRun.EndlessShot in model.shots:
 		if shot.wave == EndlessRun.Wave.RETURN_IN:
 			_draw_return_path(shot)
-		if shot.lantern_burst:
-			continue
-		if shot.instrument == 1 and shot.form == "ring":
-			var fade := 1.0 - smoothstep(0.05, 0.23, shot.age)
-			_floor_arc(shot.origin, maxf(8.0, shot.travel), 0.0, TAU, 0.0, Color(0.39, 0.16, 0.09, fade), 5.5)
-			for sector in range(8):
-				_floor_arc(shot.origin, maxf(8.0, shot.travel), sector * TAU / 8.0,
-					(sector + 0.78) * TAU / 8.0, 0.0, Color(1.0, 0.69, 0.36, fade), 2.8)
-		else:
-			_paper_waves.draw(shot)
+		if not shot.lantern_burst:
+			_paper_waves.draw(shot, crowded)
 	var badger := endless.active_badger
 	if badger != null:
 		var start := badger.rush_from if badger.rush == PaperEnemies.Rush.WARN else badger.position
@@ -388,7 +437,7 @@ func _draw_endless() -> void:
 	_draw_depth_group(actors, _draw_endless_actor.bind(subjects))
 	for effect in effects:
 		if view.grow(110.0).has_point(effect.position):
-			_draw_effect(effect)
+			_draw_effect(effect, crowded)
 	_draw_endless_edges(view)
 	_draw_play_prompt(projection.to_screen(model.position) - Vector2(0, 86))
 
@@ -486,7 +535,13 @@ func _draw_depth_group(actors: Array[Dictionary], paint: Callable, town: TownStr
 func _draw_escort_actor(actor: Dictionary, escort: Escort) -> void:
 	match actor.kind:
 		"player": _draw_player()
-		"traveler": _forest.traveler(escort, model.time, acting and model.state == Model.State.FIGHT and escort.blocked.is_empty())
+		"traveler":
+			var hurt := escort_hurt_strength()
+			var recoil := Vector2.ZERO
+			if hurt > 0.0:
+				recoil = _escort_impact_axis(_escort_hurt) * (11.0 * hurt) - Vector2(0, 2.0 * hurt)
+			_forest.traveler(escort, model.time, acting and model.state == Model.State.FIGHT and escort.blocked.is_empty(),
+				recoil, hurt)
 		"threat": _draw_monster(actor.threat.unit, actor.threat)
 
 func _draw_rehearsal() -> void:
@@ -539,15 +594,21 @@ func _lamp_position(index: int) -> Vector2:
 	return Model.LAMP + Vector2((index - 1) * 23, 12)
 
 func _draw_lamp_ground() -> void:
-	_floor_disc(Model.LAMP, 43.0, Color("#a165333e"))
-	_floor_arc(Model.LAMP, 43.0, 0, TAU, 0, Color("#d7a8638a"), 1.7)
-	_floor_arc(Model.LAMP, 37.0, 0, TAU, 0, Color("#d7a86365"), 1.0)
+	_floor_disc(Model.LAMP, 43.0, Color("#674e2828"))
+	_floor_arc(Model.LAMP, 43.0, 0, TAU, 0, Color("#b490545f"), 1.4)
+	_floor_arc(Model.LAMP, 37.0, 0, TAU, 0, Color("#b4905445"), 1.0)
 	if model.shield:
 		_floor_arc(Model.LAMP, 49.0 + sin(model.phase * 6.0) * 2.0, 0, TAU, 0, Color("#91e9c7cd"), 2.4)
 	for index in range(model.lamps):
 		var anchor := _lamp_position(index)
-		for radius in range(83, 23, -13):
-			_floor_disc(anchor, float(radius) * lerpf(0.45, 1.0, lamp_light), Color(1.0, 0.52, 0.12, 0.031 * lamp_light))
+		var radius := 57.0 * lerpf(0.45, 1.0, lamp_light)
+		var bounds := Rect2(anchor - Vector2(radius, radius), Vector2(radius, radius) * 2.0)
+		var corners := PackedVector2Array([bounds.position, Vector2(bounds.end.x, bounds.position.y),
+			bounds.end, Vector2(bounds.position.x, bounds.end.y)])
+		for point in range(corners.size()):
+			corners[point] = projection.to_screen(corners[point])
+		var warmth := (0.29 + sin(model.phase * 11.0 + index) * 0.018) * lamp_light
+		draw_polygon(corners, PackedColorArray([Color(1.0, 0.60, 0.23, warmth)]), _chest_light_uvs, _chest_light)
 
 func _draw_lamp(index: int) -> void:
 	var anchor := projection.to_screen(_lamp_position(index))
@@ -561,8 +622,8 @@ func _draw_lamp(index: int) -> void:
 	if lit:
 		var flame := Vector2(0, -17)
 		var spread := lerpf(0.45, 1.0, lamp_light)
-		draw_circle(flame, 17.5 * spread, Color(1.0, 0.62, 0.22, 0.16 * lamp_light))
-		draw_circle(flame, (10.5 + sin(model.phase * 11.0 + index) * 1.5) * spread, Color(1.0, 0.62, 0.24, 0.39 * lamp_light))
+		var flicker := 1.0 + sin(model.phase * 11.0 + index) * 0.07
+		_chest_glow(flame, Vector2(51.0, 53.0) * spread * flicker, Color(1.0, 0.58, 0.21, 0.52 * lamp_light))
 		paper(Color(1.0, 0.94, 0.71, lamp_light), [flame + Vector2(-4, 4) * spread,
 			flame + Vector2(-2, -4) * spread, flame + Vector2(1, -10) * spread, flame + Vector2(5, 3) * spread])
 	draw_set_transform(Vector2.ZERO)
@@ -742,8 +803,11 @@ func _draw_player() -> void:
 			draw_circle(Vector2(8, 2), 2.2, Color("#eed1a7"))
 			if pose != null and pose.age < 0.079:
 				var breath := 1.0 - pose.age / 0.079
-				var bright := GOLD if pose.on_beat else Color("#f5b975")
-				draw_polyline(PackedVector2Array([Vector2(28, -6), Vector2(31, -4), Vector2(33, 0), Vector2(31, 4), Vector2(28, 6)]), Color(bright, breath), 1.6, true)
+				if pose.form == "cone":
+					_paper_waves.draw_suona_breath(breath)
+				else:
+					var bright := GOLD if pose.on_beat else Color("#f5b975")
+					draw_polyline(PackedVector2Array([Vector2(28, -6), Vector2(31, -4), Vector2(33, 0), Vector2(31, 4), Vector2(28, 6)]), Color(bright, breath), 1.6, true)
 		2:
 			draw_set_transform(torso + Vector2(side * 10.0, 2.0) * scale_factor, 0, Vector2(side, 1.0) * scale_factor)
 			_draw_bells(progress, release, pose != null and pose.on_beat)
@@ -785,7 +849,7 @@ func _draw_bells(progress: float, release: float, timed: bool) -> void:
 	draw_circle(hand, 2.35, Color("#eed1a7"))
 	draw_circle(hammer, 2.35, GOLD if timed else Color("#d4a877"))
 
-func _draw_effect(effect: Dictionary) -> void:
+func _draw_effect(effect: Dictionary, crowded := false) -> void:
 	var fraction: float = effect.age / effect.limit
 	var world: Vector2 = effect.position
 	var at := projection.to_screen(world)
@@ -805,13 +869,11 @@ func _draw_effect(effect: Dictionary) -> void:
 			_draw_torn_paper(at, Vector2(vector.x, vector.y * 0.78).normalized(), fraction, Color("#f1d59a"), false, true, 9)
 		"endless_hurt":
 			arc_ring(at, 15.0 + 42.0 * fraction, Color(1.0, 0.38, 0.24, 1.0 - fraction), 3.0)
-		"escort_guard", "escort_block", "escort_checkpoint", "escort_hurt":
-			var color := GOLD
-			if effect.kind in ["escort_guard", "escort_block"]:
-				color = Color("#9ce7c4")
-			elif effect.kind == "escort_hurt":
-				color = Color("#ff9b77")
+		"escort_guard", "escort_checkpoint":
+			var color := Color("#9ce7c4") if effect.kind == "escort_guard" else GOLD
 			arc_ring(at, 14.0 + 27.0 * fraction, Color(color, 1.0 - fraction), 2.8)
+		"escort_hurt", "escort_block":
+			_draw_escort_contact(effect, at, fraction)
 		"chain":
 			if ui_font != null:
 				var label := "%d 连撞" % effect.count
@@ -828,12 +890,52 @@ func _draw_effect(effect: Dictionary) -> void:
 		"hit":
 			var direction: Vector2 = effect.direction
 			var heading := at.direction_to(projection.to_screen(world + direction * 16.0))
-			var pieces := 5 if effect.echo else 7 if effect.direct else 6
-			_draw_torn_paper(at, heading, fraction, effect.tint, effect.on_beat, effect.first_ensemble, pieces)
-			if float(effect.age) < 0.075:
-				_draw_contact_mark(at - Vector2(0, 8), heading, float(effect.age) / 0.075, effect)
+			_paper_waves.draw_impact(at, heading, fraction, effect.age, effect, crowded)
 		"out":
 			_draw_fall(world, effect.direction, int(effect.enemy), float(effect.age))
+
+func _escort_impact_axis(effect: Dictionary) -> Vector2:
+	var world: Vector2 = effect.position
+	var direction: Vector2 = effect.direction
+	return projection.to_screen(world).direction_to(projection.to_screen(world + direction * 24.0))
+
+func _draw_escort_contact(effect: Dictionary, foot: Vector2, life: float) -> void:
+	var heading := _escort_impact_axis(effect)
+	var contact := (projection.to_screen(effect.contact) - foot).limit_length(9.0)
+	var fade := 1.0 - smoothstep(0.18, 1.0, life)
+	var fling := 1.0 - (1.0 - life) * (1.0 - life)
+	if effect.kind == "escort_block":
+		var ellipse := Vector2(1.0, 0.55)
+		var toward := -heading
+		var angle := (toward / ellipse).angle()
+		var edge := foot + Vector2.from_angle(angle) * ellipse * 34.0 + contact * 0.24
+		for side: float in [-1.0, 1.0]:
+			var broken := PackedVector2Array()
+			var slip := toward * (9.0 * fling) + heading.orthogonal() * (side * 7.0 * fling)
+			for index in range(7):
+				var arc := angle + side * (0.16 + 0.63 * index / 6.0)
+				broken.append(foot + Vector2.from_angle(arc) * ellipse * 34.0 + slip)
+			draw_polyline(broken, Color(0.05, 0.23, 0.19, fade), 6.0, true)
+			draw_polyline(broken, Color(Color("#99dfca"), fade), 3.2, true)
+		_escort_flakes(edge - Vector2(0, 2), toward, fling, fade, Color("#a5ebd2"), 5)
+		return
+	var at := foot + contact - heading * 9.0 - Vector2(0, 20)
+	var tangent := heading.orthogonal()
+	var reach := (22.0 if effect.attacker == PaperEnemies.Kind.BADGER else 18.0) + 6.0 * fling
+	var crease := PackedVector2Array([at - tangent * reach - heading * 6.0,
+		at - tangent * 6.0 + heading * 5.0, at, at + tangent * 6.0 + heading * 4.0,
+		at + tangent * reach - heading * 7.0])
+	draw_polyline(crease, Color(0.25, 0.07, 0.045, fade), 7.0, true)
+	draw_polyline(crease, Color(Color("#ff9769"), fade), 3.5, true)
+	_escort_flakes(at, heading, fling, fade, Color("#e6704e"), 8)
+
+func _escort_flakes(at: Vector2, axis: Vector2, fling: float, fade: float, ink: Color, count: int) -> void:
+	for index in range(count):
+		var ray := axis.rotated(lerpf(-0.86, 0.86, float(index) / (count - 1)))
+		var point := at + ray * (7.0 + fling * (20.0 + 7.0 * (index % 3)))
+		var edge := ray.orthogonal() * (2.0 + index % 2)
+		paper(Color(ink, fade), [point + ray * 5.0, point + edge, point - ray * 2.0, point - edge])
+		draw_line(point - ray * 2.0, point + ray * 4.0, Color(Color("#ffdec0"), fade * 0.66), 1.0, true)
 
 func _draw_lantern_burst(origin: Vector2, fraction: float) -> void:
 	var fade := 1.0 - fraction
@@ -852,21 +954,6 @@ func _draw_lantern_burst(origin: Vector2, fraction: float) -> void:
 			projection.to_screen(base - wing), projection.to_screen(base + heading * (18.0 + 10.0 * fade)),
 			projection.to_screen(base + wing), projection.to_screen(base - heading * 13.0)])
 	_floor_arc(origin, radius * 0.69, 0.0, TAU, 0.0, Color(1.0, 0.85, 0.53, fade * 0.70), 2.5)
-func _draw_contact_mark(at: Vector2, heading: Vector2, life: float, hit: Dictionary) -> void:
-	var span := (12.0 + life * 7.0) * (1.33 if hit.first_ensemble else 1.0)
-	var shine := Color(GOLD if hit.on_beat or not hit.direct else Color("#fff0cc"), 1.0 - life)
-	var normal := heading.orthogonal()
-	if not hit.direct:
-		var angle := heading.angle()
-		draw_arc(at, span, angle - 0.83, angle + 0.83, 12, shine, 2.4, true)
-		return
-	var crack := PackedVector2Array([
-		at - normal * span, at - normal * span * 0.33 + heading * 5.0,
-		at - heading * 3.0, at + normal * span * 0.46 + heading * 6.0, at + normal * span,
-	])
-	draw_polyline(crack, Color(0.23, 0.13, 0.085, shine.a), 5.0 if hit.first_ensemble else 3.8, true)
-	draw_polyline(crack, shine, 3.0 if hit.first_ensemble else 1.9, true)
-
 func _draw_fall(world: Vector2, direction: Vector2, kind: int, age: float) -> void:
 	var edge := StageProjection.near_edge(world)
 	var impact := projection.to_screen(world.clamp(Model.FIELD.position, Model.FIELD.end))
@@ -904,20 +991,21 @@ func _draw_box_scraps(at: Vector2, count: int, life: float) -> void:
 func _draw_torn_paper(at: Vector2, heading: Vector2, life: float, tint: Color, on_beat: bool, ensemble: bool, pieces := 6) -> void:
 	var pivot := at + Vector2(0, -8)
 	var fling := 1.0 - pow(1.0 - life, 2.0)
-	var fade := 1.0 - smoothstep(0.28, 1.0, life)
+	var fade := 1.0 - smoothstep(0.20, 1.0, life)
 	var crest := GOLD if on_beat else Color("#f7e0b6")
 	var total := pieces + (4 if ensemble else 2 if on_beat else 0)
 	for index in range(total):
-		var ray := heading.rotated(lerpf(-1.1, 1.1, float(index) / (total - 1)))
-		var length := (9.0 + fling * (29.0 + (index % 4) * 7.0)) * (1.15 if ensemble else 1.0)
+		var ray := heading.rotated(lerpf(-0.88, 0.88, float(index) / (total - 1)))
+		var length := (7.0 + fling * (26.0 + (index % 4) * 8.0)) * (1.18 if ensemble else 1.0)
 		var point := pivot + ray * length + Vector2(0, life * life * 9.0)
 		var edge := ray.rotated(life * (4.0 if index % 2 == 0 else -4.0))
 		var fold := edge.orthogonal() * (1.6 + (index % 3) * 0.8) * cos(life * 5.0 + index)
 		var tip := point + edge * (3.5 + float(index % 3))
 		var notch := point - edge * 2.0
 		if fold.length_squared() > 0.01:
-			paper(Color(tint.lerp(crest, 0.73), fade), [tip, point + fold, notch, point - fold])
-		draw_line(tip, notch, Color(crest, fade * 0.75), 0.8, true)
+			paper(Color(tint.lerp(crest, 0.63), fade), [tip, point + fold, notch, point - fold])
+			paper(Color(tint.darkened(0.18), fade * 0.78), [tip, notch, point - fold])
+		draw_line(tip, notch, Color(crest, fade * 0.62), 0.8, true)
 	if life < 0.38:
 		var flash := 1.0 - life / 0.38
 		draw_line(pivot - heading * 3.0, pivot + heading * (11.0 if ensemble else 7.0), Color(crest, flash), 2.0, true)

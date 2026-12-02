@@ -224,17 +224,20 @@ func shield(game) -> void:
 	shield_until = game.time + game.BEAT * WARD_BEATS
 	game.events.append({"kind": "escort_guard", "position": traveler})
 
-func _hurt(game) -> void:
+func _hurt(game, contact: Vector2, direction: Vector2, attacker: int) -> void:
 	if game.time < protected_until:
 		return
+	var outcome := "escort_block"
 	if game.time < shield_until:
 		shield_until = -1.0
 		shields_used += 1
-		game.events.append({"kind": "escort_block", "position": traveler})
-		return
-	charms -= 1
-	protected_until = game.time + 0.88
-	game.events.append({"kind": "escort_hurt", "position": traveler})
+	else:
+		charms -= 1
+		protected_until = game.time + 0.88
+		outcome = "escort_hurt"
+	game.events.append({"kind": outcome, "position": traveler, "contact": contact,
+		"direction": Vector2.RIGHT if direction == Vector2.ZERO else direction.normalized(),
+		"attacker": attacker, "charms_after": charms})
 
 func finish(game) -> void:
 	for id in threats.keys():
@@ -253,13 +256,14 @@ func finish(game) -> void:
 		if threat.rush == Rush.CHARGE:
 			var path := Geometry2D.get_closest_point_to_segment(traveler, threat.previous, at)
 			if not threat.struck and path.distance_squared_to(traveler) < RUSH_CLEARANCE * RUSH_CLEARANCE:
-				_hurt(game)
+				var heading := threat.previous.direction_to(at)
+				_hurt(game, path, threat.facing if heading == Vector2.ZERO else heading, Kind.BADGER)
 				threat.struck = true
 			if game.time >= threat.until or at.distance_squared_to(threat.target) < 1.0:
 				_stop_rush(game.time, threat)
 		elif threat.kind != Kind.BADGER and threat.depart_at == INF and threat.unit.stun <= 0.0 \
 				and at.distance_squared_to(traveler) < 30.0 * 30.0:
-			_hurt(game)
+			_hurt(game, at, at.direction_to(traveler), threat.kind)
 			threat.depart_at = game.time + 0.65
 		if game.time >= threat.depart_at or at.x < traveler.x - 475.0:
 			_remove(game, threat, false)

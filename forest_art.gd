@@ -260,17 +260,16 @@ func _lantern(at: Vector2, time: float) -> void:
 		_canvas.draw_circle(light, 9.0 + ring * 7.0, Color(0.98, 0.60, 0.25, 0.025), true, -1, true)
 	_canvas.draw_circle(light, 8.0 + sin(time * 4.8) * 0.4, GOLD, true, -1, true)
 
-func traveler(escort: Escort, time: float, moving: bool) -> void:
+func traveler(escort: Escort, time: float, moving: bool, recoil: Vector2, hurt: float) -> void:
 	var foot: Vector2 = _view.to_screen(escort.traveler)
 	var scale_factor := _view.scale_at(escort.traveler)
-	var stride := sin(time * 15.4) if moving else 0.0
+	var stride := sin(time * 15.4) * (1.0 - 0.8 * hurt) if moving else 0.0
 	_canvas.draw_set_transform(foot, 0, Vector2(1, 0.46) * scale_factor)
 	_canvas.draw_circle(Vector2.ZERO, 23.0, Color("#071711c2"), true, -1, true)
 	_canvas.draw_set_transform(Vector2.ZERO)
 	if time < escort.shield_until:
 		_oval(foot, 36.0, Color.TRANSPARENT, Color("#9de7c6"))
-	var flash := 0.63 if time < escort.protected_until and int(time * 21.0) % 2 == 0 else 0.0
-	_wayfarer(foot, scale_factor, stride, flash)
+	_wayfarer(foot, scale_factor, stride, 0.52 * hurt, recoil)
 
 func rehearsal_wayfarer(world: Vector2, stride: float, playing: bool, strike: float, bow: float, facing: float) -> void:
 	var foot := _view.to_screen(world)
@@ -280,9 +279,9 @@ func rehearsal_wayfarer(world: Vector2, stride: float, playing: bool, strike: fl
 	_canvas.draw_set_transform(Vector2.ZERO)
 	if playing:
 		draw_case(_canvas, foot + Vector2(-25, -10) * scale_factor, 0.105 * scale_factor)
-	_wayfarer(foot, scale_factor, stride, 0.0, playing, strike, bow, facing)
+	_wayfarer(foot, scale_factor, stride, 0.0, Vector2.ZERO, playing, strike, bow, facing)
 
-func _wayfarer(foot: Vector2, scale_factor: float, stride: float, flash: float,
+func _wayfarer(foot: Vector2, scale_factor: float, stride: float, flash: float, recoil: Vector2,
 		playing := false, strike := 0.0, bow := 0.0, facing := 1.0) -> void:
 	var ink := Color("#2a2421")
 	var hurt := Color("#ffb390")
@@ -294,7 +293,7 @@ func _wayfarer(foot: Vector2, scale_factor: float, stride: float, flash: float,
 		var boot := Vector2(side * (6.0 + stride * 2.9), -1.6 - maxf(0, side * stride) * 2.0)
 		_canvas.draw_line(Vector2(side * 4.0, -11.0), boot, Color("#373637"), 4.6, true)
 		_canvas.draw_line(boot - Vector2(2, 0), boot + Vector2(3.4, 0), ink, 3.2, true)
-	var body := foot + Vector2(facing * bow * 3.0, bow * 6.0 - absf(stride) * 1.2) * scale_factor
+	var body := foot + recoil + Vector2(facing * bow * 3.0, bow * 6.0 - absf(stride) * 1.2) * scale_factor
 	_canvas.draw_set_transform(body, 0, orientation)
 	var hem := stride * 2.0
 	_paper(ink, [Vector2(-11, -27), Vector2(6, -26), Vector2(13, -9),

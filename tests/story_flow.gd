@@ -15,11 +15,15 @@ var skip := "--skip-transition" in OS.get_cmdline_user_args()
 var skip_dialogue := "--skip-dialogue" in OS.get_cmdline_user_args()
 var late_skip := "--late-skip-transition" in OS.get_cmdline_user_args()
 var real_time := "--real-time" in OS.get_cmdline_user_args()
+var capture_dir := "res://build"
 
 func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("--capture-dir="):
+			capture_dir = argument.trim_prefix("--capture-dir=")
 	_check_lift_motion()
 	_check_subtitle_art()
 	stage = SCENE.instantiate() as Stage
@@ -126,7 +130,12 @@ func _run() -> void:
 	_check(stage.model.wave_data().spawns.size() == 13, "Story uses the first four spawn groups")
 
 	_ticks(265)
-	for index in range(3):
+	stage.model.spawn(Model.LAMP, 0)
+	_ticks(1)
+	_check(stage.model.lamps == 2, "One contact leaves two lamps burning")
+	if capture:
+		await _checkpoint("one-lamp-out")
+	for index in range(2):
 		stage.model.spawn(Model.LAMP, 0)
 	_ticks(1)
 	_check(stage.model.state == Model.State.LOST and _button("重试实战") != null, "Losing all lamps offers a battle retry")
@@ -455,6 +464,7 @@ func _play_battle() -> void:
 	_check(is_equal_approx(game.instrument(2).reach, 170.0), "The story battle loads the same profile after the tutorial")
 	var wave := 0
 	var beat := 0
+	var captured := {}
 	for batch in range(1500):
 		if game.state in [Model.State.WON, Model.State.LOST]:
 			break
@@ -467,6 +477,15 @@ func _play_battle() -> void:
 			if game.wave != wave:
 				wave = game.wave
 				beat = 0
+			if capture:
+				var art_checkpoint := ""
+				if game.state == Model.State.PREPARE and game.phase >= 1.15:
+					art_checkpoint = "wave-%d-scenery" % (wave + 1)
+				elif wave == 1 and game.state == Model.State.FIGHT and game.incoming(0.66).size() >= 4:
+					art_checkpoint = "wave-2-warning"
+				if not art_checkpoint.is_empty() and not captured.has(art_checkpoint):
+					captured[art_checkpoint] = true
+					await _checkpoint(art_checkpoint)
 			var nearest: Model.Monster
 			var distance := INF
 			for monster in game.monsters:
@@ -501,7 +520,8 @@ func _checkpoint(name: String) -> void:
 		await RenderingServer.frame_post_draw
 		var frame := root.get_texture().get_image()
 		var viewport := "%dx%d" % [frame.get_width(), frame.get_height()]
-		_check(frame.save_jpg("res://build/story-%s-%s.jpg" % [viewport, name], 0.94) == OK, "Captured " + name)
+		var file := capture_dir.path_join("story-%s-%s.jpg" % [viewport, name])
+		_check(frame.save_jpg(file, 0.94) == OK, "Captured " + name)
 		print("CAPTURE ", name, " ", viewport)
 
 func _ticks(count: int) -> void:

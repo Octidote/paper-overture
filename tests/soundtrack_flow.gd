@@ -93,6 +93,10 @@ func _run() -> void:
 	_check(stage.boss.phase == Boss.Phase.AWAIT_CHALLENGE and not music.playing, "Boss waits for confirmation")
 	stage._accept_boss_challenge()
 	_step(stage)
+	_check(stage._boss_guide_page == 0 and not music.playing and not stage.boss_drum.playing,
+		"The illustrated guide has no battle soundtrack or count-in")
+	stage._finish_boss_guide()
+	_step(stage)
 	_check_track(stage, Soundtrack.Cue.BOSS, 36.26, -7.0)
 	_check(stage.boss_clapper.bus == &"Beat" and stage.boss_drum.bus == &"Beat" and stage.boss_snap.bus == &"Effects",
 		"Boss timing cues and the parry effect have independent buses")

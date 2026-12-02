@@ -91,8 +91,11 @@ func _check_chapter() -> void:
 	_reveal_from_bow()
 	await _check_boss_reveal(false)
 	_click(_find_button(stage.cover_copy, "挑战空面伶"))
+	_check(stage.boss.phase == Boss.Phase.AWAIT_CHALLENGE and stage._boss_guide_page == 0,
+		"The first story challenge opens the illustrated guide")
+	_click(_find_button(stage.cover_copy, "跳过教学"))
 	_check(stage.boss.phase == Boss.Phase.READY and stage.boss.position == Boss.START and stage.boss.age == 0.0,
-		"Mouse confirmation starts a fresh count-in without replaying the reveal")
+		"Skipping the first guide starts a fresh count-in without replaying the reveal")
 	stage._start_rehearsal()
 	run = stage.rehearsal
 	var alternate := await _play_arrangement([0, 2, 1], false)

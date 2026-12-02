@@ -2,198 +2,332 @@ extends RefCounted
 
 const Model = preload("res://stage_model.gd")
 const StageProjection = preload("res://stage_projection.gd")
-const STENCILS = preload("res://assets/attack-papercuts.png")
-const GOLD := Color("#ffe1a0")
-const RICE := Color("#f5c58b")
-const CINNABAR := Color("#df4d34")
-const JADE := Color("#56c3a3")
-const BRONZE := Color("#aa81b6")
-const FAN_REEDS := 8
-const STENCIL_REGIONS := [
-	Rect2(46, 235, 628, 274),
-	Rect2(750, 197, 681, 334),
-	Rect2(1510, 250, 618, 248),
-]
+const PAPER := Color("#eedcb3")
+const JADE := Color("#82a99a")
+const VERMILION := Color("#cc6946")
+const RED_INK := Color("#783623")
+const RING_INK := Color("#659792")
+const INK := Color("#193b39")
+const OPENING_TIME := 0.07
+const CROWDED_TAIL := 0.22
+const WASH_DEPTH_STEPS := 6
+const WASH_SWEEP_STEPS := 18
+
+static var _bristles: Texture2D
+static var _suona_wash: Texture2D
+static var _wash_triangles := PackedInt32Array()
 
 var _canvas: Node2D
 var _projection: StageProjection
 var _floor: PackedVector2Array
-var _ink_edge: bool
+var _light_ground: bool
 
-func _init(canvas: Node2D, projection: StageProjection, ink_edge := false) -> void:
+func _init(canvas: Node2D, projection: StageProjection, light_ground := false) -> void:
 	_canvas = canvas
 	_projection = projection
-	_ink_edge = ink_edge
+	_light_ground = light_ground
 	var field := projection.field
 	_floor = PackedVector2Array([field.position, Vector2(field.end.x, field.position.y), field.end, Vector2(field.position.x, field.end.y)])
+	if _bristles == null:
+		_bristles = _make_bristles()
+	if _suona_wash == null:
+		_suona_wash = _make_suona_wash()
+	if _wash_triangles.is_empty():
+		for row in range(WASH_DEPTH_STEPS):
+			for column in range(WASH_SWEEP_STEPS):
+				var a := row * (WASH_SWEEP_STEPS + 1) + column
+				var b := a + WASH_SWEEP_STEPS + 1
+				_wash_triangles.append_array(PackedInt32Array([a, b, b + 1, a, b + 1, a + 1]))
 
-func draw(shot: Model.Shot) -> void:
+static func _make_bristles() -> ImageTexture:
+	const WIDTH := 192
+	const HEIGHT := 36
+	var image := Image.create_empty(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8)
+	var noise := RandomNumberGenerator.new()
+	noise.seed = 7813
+	for row in range(HEIGHT):
+		var edge := absf(2.0 * (row + 0.5) / HEIGHT - 1.0)
+		var pigment := noise.randf_range(0.86, 1.0)
+		if row % 7 in [1, 4]:
+			pigment *= noise.randf_range(0.18, 0.54)
+		var drag := noise.randf_range(0.025, 0.20) + edge * 0.13
+		var tip := noise.randf_range(0.91, 1.048) - edge * 0.10
+		var grain_phase := noise.randf_range(0.0, TAU)
+		for column in range(WIDTH):
+			var distance := float(column) / (WIDTH - 1)
+			var grain := noise.randf_range(0.80, 1.0) * (0.90 + 0.10 * sin(distance * 38.0 + grain_phase))
+			var alpha := smoothstep(drag, drag + 0.19, distance) * (1.0 - smoothstep(tip - 0.06, tip, distance))
+			var fray := 1.0 - smoothstep(0.71, 1.0, edge + (1.0 - distance) * 0.22)
+			image.set_pixel(column, row, Color(1.0, 1.0, 1.0, alpha * pigment * grain * fray))
+	return ImageTexture.create_from_image(image)
+
+static func _make_suona_wash() -> ImageTexture:
+	const WIDTH := 256
+	const HEIGHT := 128
+	const BRICK := Color("#c03923")
+	const DARK := Color("#812312")
+	const OCHRE := Color("#df753c")
+	var image := Image.create_empty(WIDTH, HEIGHT, false, Image.FORMAT_RGBA8)
+	var noise := FastNoiseLite.new()
+	noise.seed = 5947
+	noise.frequency = 0.039
+	var grain := RandomNumberGenerator.new()
+	grain.seed = 8653
+	for row in range(HEIGHT):
+		var side := absf(2.0 * float(row) / (HEIGHT - 1) - 1.0)
+		var contour := noise.get_noise_2d(31.0, row * 1.9)
+		var front := 0.988 - side * side * 0.046 + contour * 0.042
+		for column in range(WIDTH):
+			var distance := float(column) / (WIDTH - 1)
+			var cloud := noise.get_noise_2d(column * 0.70, row * 0.92)
+			var fiber := noise.get_noise_2d(column * 0.22 + 430.0, row * 7.8)
+			var ripple := (grain.randf() - 0.5) * 0.68 + fiber * 0.71
+			var boundary := side + cloud * 0.08 + ripple * 0.038
+			var wing := 1.0 - smoothstep(0.56, 0.985, boundary)
+			var leading_edge := front + ripple * 0.040
+			var feather := 1.0 - smoothstep(leading_edge - 0.039, leading_edge + 0.004, distance)
+			var body := smoothstep(0.025, 0.68, distance) * wing * feather
+			var sediment := clampf(0.88 + cloud * 0.33 + ripple * 0.45, 0.54, 1.0)
+			var crest := smoothstep(front - 0.132, front - 0.031, distance) * (1.0 - side * 0.23)
+			var pigment := DARK.lerp(BRICK, clampf(0.85 + cloud * 0.34 + ripple * 0.27, 0.20, 1.0))
+			pigment = pigment.lerp(OCHRE, crest * (0.65 + ripple * 0.25))
+			image.set_pixel(column, row, Color(pigment, 0.85 * body * sediment))
+	return ImageTexture.create_from_image(image)
+
+func draw(shot: Model.Shot, crowded := false) -> void:
+	var spent := maxf(0.0, shot.age - shot.travel_time())
+	var linger := Model.ECHO_TAIL if shot.echo else CROWDED_TAIL if crowded else Model.WAVE_TAIL
+	var opacity := 1.0 - smoothstep(linger * 0.27, linger, spent)
+	if opacity <= 0.0:
+		return
+	if not shot.echo and shot.form != "cone" and shot.age < OPENING_TIME:
+		_cast(shot)
 	if shot.travel < 3.0:
 		return
+	var trail := opacity * (0.56 if crowded else 1.0)
+	var front := opacity * (1.0 - 0.44 * smoothstep(0.018, linger * 0.37, spent))
 	match shot.form:
-		"line": _pipa(shot)
-		"cone": _suona(shot)
-		"ring": _bells(shot)
+		"line": _pipa(shot, trail, front)
+		"cone": _suona(shot, trail, front)
+		"ring": _ring(shot, trail, front, crowded)
 
-func _pipa(shot: Model.Shot) -> void:
+func _cast(shot: Model.Shot) -> void:
+	var strength := 1.0 - smoothstep(0.014, OPENING_TIME, shot.age)
+	var tip: Color = PAPER if shot.on_beat else [JADE, VERMILION, RING_INK][shot.instrument]
+	var direction := shot.direction
+	if shot.form == "ring":
+		_arc_stroke(shot.origin, 17.0, -PI * 0.20, PI * 0.80, 6.0, Color(tip, 0.77 * strength))
+		return
+	var wing := direction.orthogonal() * (3.0 if shot.instrument == 0 else 6.0)
+	var start := shot.origin + direction * 7.0
+	var finish := start + direction * (16.0 + 7.0 * (1.0 - strength))
+	_stroke(start - wing, finish, 1.7, 2.7, Color(tip, 0.86 * strength))
+	_stroke(start + wing, finish - direction * 3.0, 1.3, 1.9, Color(tip, 0.69 * strength))
+
+func draw_suona_breath(strength: float) -> void:
+	var finish := Vector2(43.0 + (1.0 - strength) * 5.0, 0.0)
+	_stroke(Vector2(25, 0), finish, 2.6, 5.8, Color("#ba5631", strength * 0.81), false)
+
+func _pipa(shot: Model.Shot, trail: float, front: float) -> void:
 	var radius := shot.travel
-	var opacity := _wave_opacity(shot)
-	var origin := shot.origin
 	var axis := shot.direction
 	var normal := axis.orthogonal()
-	var spread := minf(shot.width * (1.27 if shot.ensemble else 1.0), radius * 0.82)
-	var settling := smoothstep(shot.range_px / shot.speed, shot.range_px / shot.speed + 0.18, shot.age)
-	spread *= lerpf(1.0, 0.29, settling)
-	var crest := _accent(shot, Color("#b6f0ce"))
-	var tail := origin + axis * radius * 0.15
-	var lead := origin + axis * radius
-	for side in [-1.0, 1.0]:
-		var offset: float = spread * side
-		var edge := origin + axis * sqrt(radius * radius - offset * offset) + normal * offset
-		var crease := origin + axis * radius * 0.62 + normal * offset * 0.62
-		_fill([tail, crease, edge, lead, origin + axis * radius * 0.66], Color(JADE, opacity * (0.53 if side > 0 else 0.37)))
-		_fill([crease, edge, lead], Color(crest, opacity * 0.36))
-		_line(tail, crease, Color(crest, opacity * 0.57), 1.1)
-		_line(crease, edge, Color(crest, opacity * 0.76), 1.3)
-		_line(edge, lead, Color(crest, opacity), 1.9)
-		if shot.ensemble and radius > 24.0:
-			var heel := origin + axis * radius * 0.28
-			var tip := origin + axis * radius * 0.94
-			_fill([heel, origin + axis * radius * 0.70 + normal * offset * 0.45, tip, origin + axis * radius * 0.67 + normal * offset * 0.18], Color(GOLD, opacity * 0.55))
-	_line(tail, lead, Color(crest, opacity * 0.91), 2.6 if shot.ensemble else 1.7)
-	if radius > 68.0:
-		_stencil(0, origin + axis * radius * 0.78, axis, Vector2(29.0, spread * 0.7), Color(crest, opacity * 0.69))
-
-func _suona(shot: Model.Shot) -> void:
-	var radius := shot.travel
-	var opacity := _wave_opacity(shot)
-	var hinge := shot.origin
-	var facing := shot.direction.angle()
-	var angle := _cone_arc_angle(radius, shot.half_angle, 1.27 if shot.ensemble else 1.0)
-	var panel_width := 2.0 * angle / FAN_REEDS
-	var unfolded := smoothstep(0.005, 0.074, shot.age)
-	var crest := _accent(shot, RICE)
-	var rib := Color(Color("#ffd5a0"), opacity * 0.53)
-	var scallop := minf(6.0, radius * 0.060)
-	var inside := radius * 0.18
-	for index in range(FAN_REEDS):
-		var a := facing - angle + index * panel_width
-		var b := a + panel_width
-		var middle := (a + b) * 0.5
-		var root := hinge + Vector2.from_angle(a) * inside
-		var peel := smoothstep(0.02, 0.17, shot.age - shot.range_px / shot.speed) * (3.0 + (index % 3) * 3.0)
-		var upper := hinge + Vector2.from_angle(a) * (radius - scallop - peel)
-		var tip := hinge + Vector2.from_angle(middle) * (radius - peel)
-		var lower := hinge + Vector2.from_angle(b) * (radius - scallop - peel)
-		var next_root := hinge + Vector2.from_angle(b) * inside
-		var fold := 1.0 - smoothstep(0.0, 0.08, shot.age - absi(index * 2 - 7) * 0.002)
-		var color := CINNABAR if index % 2 == 0 else Color("#e8a263")
-		_fill([root, upper, tip, lower, next_root], Color(color, opacity * (0.46 + fold * 0.18)))
-		_fill([root, tip, lower, next_root], Color(Color("#542122"), opacity * 0.21))
-		var hem := minf(radius * 0.25, 16.0 + 6.0 * unfolded)
-		var inner_upper := upper.lerp(root, hem / maxf(radius - inside, 1.0))
-		var inner_lower := lower.lerp(next_root, hem / maxf(radius - inside, 1.0))
-		var inner_tip := tip - Vector2.from_angle(middle) * (hem * 0.68)
-		_fill([upper, tip, lower, inner_lower, inner_tip, inner_upper], Color(color.lerp(crest, 0.52), opacity * 0.65))
-		_line(root, upper, rib, 1.15)
-		_line(upper, tip, Color(crest, opacity * 0.94), 1.8 if not shot.ensemble else 2.6)
-		_line(tip, lower, Color(crest, opacity * 0.94), 1.8 if not shot.ensemble else 2.6)
-		if radius > 51.0 and index in [0, 2, 5, 7]:
-			var tangent := Vector2.from_angle(middle + PI * 0.5)
-			var motif_center := hinge + Vector2.from_angle(middle) * (radius - hem * 1.23)
-			_stencil(1, motif_center, tangent, Vector2(minf(38.0, radius * panel_width * 0.89), hem), Color(crest, opacity * 0.71))
-		if shot.ensemble and radius > 18.0:
-			_gilt_fold(hinge, radius, a, b, opacity)
-
-func _bells(shot: Model.Shot) -> void:
-	var radius := shot.travel
-	var opacity := _wave_opacity(shot) * (0.53 if shot.echo else 1.0)
-	var crest := _accent(shot, Color("#dab9dc"))
 	var origin := shot.origin
-	var count := 12
-	var step := TAU / count
-	var band := minf(radius * 0.32, 8.0 if shot.echo else 20.0)
-	var inner := radius - band
-	for index in range(count):
-		var angle := index * step
-		var a := Vector2.from_angle(angle - step * 0.47)
-		var b := Vector2.from_angle(angle + step * 0.47)
-		var outward := Vector2.from_angle(angle)
-		var top := origin + a * inner
-		var bottom := origin + b * inner
-		var corner_a := origin + a * (radius - band * 0.23)
-		var corner_b := origin + b * (radius - band * 0.23)
-		var tip := origin + outward * radius
-		var throat := origin + outward * (inner - band * 0.12)
-		_fill([top, corner_a, tip, corner_b, bottom, throat], Color(BRONZE, opacity * (0.56 if index % 2 == 0 else 0.44)))
-		_fill([top, corner_a, tip, throat], Color(crest, opacity * 0.26))
-		_line(corner_a, tip, Color(crest, opacity * 0.93), 1.2 if shot.echo else 2.1)
-		_line(tip, corner_b, Color(crest, opacity * 0.93), 1.2 if shot.echo else 2.1)
-		if not shot.echo and radius > 46.0 and index % 2 == 0:
-			_stencil(2, origin + outward * (radius - band * 0.68), outward.orthogonal(), Vector2(minf(32.0, radius * 0.30), band * 0.72), Color(crest, opacity * 0.72))
+	var width := minf(shot.width * (1.27 if shot.ensemble else 1.0), radius * 0.81)
+	var heel := origin + axis * maxf(radius * 0.06, radius - 223.0)
+	var point := origin + axis * radius
+	var ink := Color("#326452") if _light_ground else JADE
+	var dry_tip := Color("#4a634e") if _light_ground else Color("#d3d2b4")
+	var crest := PAPER if shot.on_beat else dry_tip
+	var volume := 0.75 if shot.echo else 1.0
+	_stroke(heel, point, width * 0.24, width * 0.43, Color(INK if _light_ground else JADE, trail * 0.91 * volume))
+	for side: float in [-1.0, 1.0]:
+		var offset := width * side * 0.82
+		var edge_distance := sqrt(radius * radius - offset * offset)
+		var bristle := origin + axis * edge_distance + normal * offset
+		var knot := bristle.lerp(point, 0.34) - axis * minf(radius * 0.18, 18.0)
+		_stroke(heel + normal * offset * 0.19, bristle, width * 0.07, width * 0.22, Color(ink, trail * 0.91 * volume))
+		_stroke(knot, point, width * 0.23, width * 0.063, Color(crest, front * 0.98 * volume))
 		if shot.ensemble:
-			_gilt_fold(origin, inner, angle - step * 0.43, angle + step * 0.43, opacity)
+			_stroke(heel + normal * offset * 0.41, bristle - axis * minf(13.0, radius * 0.20),
+				width * 0.065, width * 0.12, Color(JADE, trail * 0.73))
+	var tip_start := origin + axis * maxf(radius * 0.30, radius - 86.0)
+	_stroke(tip_start, point, width * 0.31, width * 0.115, Color(crest, front * volume))
 
-func _gilt_fold(origin: Vector2, radius: float, a: float, b: float, opacity: float) -> void:
-	var middle := (a + b) * 0.5
-	var wing := Vector2.from_angle(middle)
-	var top := origin + Vector2.from_angle(a) * radius * 0.66
-	var bottom := origin + Vector2.from_angle(b) * radius * 0.66
-	var crest := origin + wing * radius * 0.81
-	var notch := origin + wing * radius * 0.60
-	_fill([top, crest, bottom, notch], Color(GOLD, opacity * 0.37))
-	_line(top, crest, Color(GOLD, opacity * 0.79), 1.2)
-	_line(crest, bottom, Color(GOLD, opacity * 0.79), 1.2)
+func _suona(shot: Model.Shot, trail: float, front: float) -> void:
+	var radius := shot.travel
+	var origin := shot.origin
+	var facing := shot.direction.angle()
+	var boost := 1.27 if shot.ensemble else 1.0
+	var angle := _cone_arc_angle(radius, shot.half_angle, boost)
+	var ground_tint := Color("#c7aa94") if _light_ground else Color.WHITE
+	_draw_suona_wash(origin, facing, radius, shot.half_angle, boost,
+		Color(ground_tint, trail * (1.0 if shot.ensemble else 0.86)))
+	if shot.ensemble and radius > 14.0:
+		_arc_stroke(origin, radius * 0.955, facing - angle * 0.68, angle * 1.32,
+			minf(radius * 0.12, 20.0), Color(Color("#d5703e"), front * 0.31))
+	if shot.on_beat and radius > 9.0:
+		_arc_stroke(origin, radius * 0.962, facing - angle * 0.31, angle * 0.61,
+			minf(radius * 0.10, 6.0 if shot.ensemble else 4.5), Color(PAPER, front * 0.82))
 
-func _accent(shot: Model.Shot, regular: Color) -> Color:
-	var flare := 1.0 - smoothstep(0.09, 0.21, shot.age)
-	return regular.lerp(GOLD, flare) if shot.on_beat else regular
+func _draw_suona_wash(origin: Vector2, facing: float, radius: float, half_angle: float, boost: float, tint: Color) -> void:
+	if tint.a < 0.01:
+		return
+	var field := _projection.field
+	var outline := PackedVector2Array()
+	var uv := PackedVector2Array()
+	var fully_inside := true
+	for row in range(WASH_DEPTH_STEPS + 1):
+		var depth := lerpf(0.015, 1.0, float(row) / WASH_DEPTH_STEPS)
+		var distance := radius * depth
+		var angle := _cone_arc_angle(distance, half_angle, boost)
+		for column in range(WASH_SWEEP_STEPS + 1):
+			var across := float(column) / WASH_SWEEP_STEPS
+			var point := origin + Vector2.from_angle(facing + lerpf(-angle, angle, across)) * distance
+			outline.append(point)
+			uv.append(Vector2(depth, across))
+			fully_inside = fully_inside and field.has_point(point)
+	if fully_inside:
+		var colors := PackedColorArray()
+		colors.resize(outline.size())
+		colors.fill(tint)
+		RenderingServer.canvas_item_add_triangle_array(_canvas.get_canvas_item(), _wash_triangles,
+			_projected(outline), colors, uv, PackedInt32Array(), PackedFloat32Array(), _suona_wash.get_rid())
+		return
+	# The same polar coordinates are sampled when the stage rim cuts across a cell.
+	var texture_coords := func(point: Vector2) -> Vector2:
+		var offset := point - origin
+		var distance := maxf(0.001, offset.length())
+		var angle := _cone_arc_angle(distance, half_angle, boost)
+		return Vector2(clampf(distance / radius, 0.0, 1.0),
+			clampf(0.5 + wrapf(offset.angle() - facing, -PI, PI) / (2.0 * angle), 0.0, 1.0))
+	for row in range(WASH_DEPTH_STEPS):
+		for column in range(WASH_SWEEP_STEPS):
+			var a := row * (WASH_SWEEP_STEPS + 1) + column
+			var b := a + WASH_SWEEP_STEPS + 1
+			var cell := PackedVector2Array([outline[a], outline[b], outline[b + 1], outline[a + 1]])
+			var cell_uv := PackedVector2Array([uv[a], uv[b], uv[b + 1], uv[a + 1]])
+			_patch(cell, cell_uv, tint, texture_coords, _suona_wash)
 
-func _wave_opacity(shot: Model.Shot) -> float:
-	var stopping := shot.range_px / shot.speed
-	return 1.0 - smoothstep(stopping, stopping + 0.18, shot.age)
+func _ring(shot: Model.Shot, trail: float, front: float, crowded: bool) -> void:
+	var radius := shot.travel
+	var origin := shot.origin
+	var suona := shot.instrument == 1
+	var pigment := (RED_INK if _light_ground else VERMILION) if suona else (INK if _light_ground else RING_INK)
+	var rim := pigment.lightened(0.23) if suona else (Color("#53816b") if _light_ground else Color("#c9ccb1"))
+	var highlight := PAPER if shot.on_beat else rim
+	var outer := minf(radius * 0.25, 6.5 if shot.echo else 15.5)
+	var strength := 0.57 if shot.echo else 1.0
+	var count := 5
+	var sweep := TAU / count
+	var rotation := -PI * 0.64 + radius * 0.002
+	for index in range(count):
+		var start := rotation + sweep * index
+		var flipped := index % 2 == 1
+		_arc_stroke(origin, radius, start, sweep * 1.09, outer, Color(pigment, strength * front), flipped)
+		_arc_stroke(origin, radius - outer * 0.08, start + sweep * 0.13, sweep * 0.80,
+			outer * 0.66, Color(highlight, strength * front * (0.98 if shot.on_beat else 0.83)), flipped)
+		if shot.echo or (crowded and index % 2 == 1):
+			continue
+		var inset := radius - minf(radius * 0.29, 21.0 if shot.ensemble else 15.0)
+		if inset > 3.0:
+			_arc_stroke(origin, inset, start - sweep * 0.08, sweep * (0.73 if shot.ensemble else 0.55),
+				outer * 0.62, Color(pigment.lightened(0.19), trail * (0.89 if shot.ensemble else 0.70)), not flipped)
+
+func draw_impact(at: Vector2, heading: Vector2, life: float, age: float, hit: Dictionary, crowded: bool) -> void:
+	var place := at - Vector2(0, 8)
+	var side := heading.orthogonal()
+	if heading.is_zero_approx():
+		return
+	var accent: bool = hit.first_ensemble
+	var pigment: Color = hit.tint.lerp(Color("#ad5f3f") if not hit.direct else INK, 0.61 if _light_ground else 0.36)
+	var light := PAPER if hit.on_beat else pigment.lerp(PAPER, 0.65)
+	var crack_time := 0.145 if accent else 0.125
+	if age < crack_time:
+		var progress := age / crack_time
+		var alpha := 1.0 - smoothstep(0.16, 1.0, progress)
+		var span := (10.0 + progress * 6.0) * (1.31 if accent else 0.72 if hit.echo else 1.0)
+		var first := place - side * span
+		var crease := place - side * (span * 0.30) + heading * (span * 0.39)
+		var notch := place - heading * (span * 0.20)
+		var fold := place + side * (span * 0.38) + heading * (span * 0.38)
+		var last := place + side * span
+		var path := PackedVector2Array([first, crease, notch, fold, last]) if hit.direct \
+			else PackedVector2Array([first.lerp(place, 0.36), fold, last.lerp(place, 0.43)])
+		_canvas.draw_polyline(path, Color("#2a2720", alpha * 0.94), 4.5 if accent else 3.6, true)
+		_canvas.draw_polyline(path, Color(light, alpha), 2.3 if accent else 1.55, true)
+		_stroke(notch - heading * span, fold, 1.7, 3.7 if accent else 2.6, Color(pigment, alpha * 0.91), false)
+	var count := 9 if accent else 4 if crowded or hit.echo else 6
+	var fade := (1.0 - smoothstep(0.22, 0.96, life)) * (0.65 if crowded and not accent else 0.96)
+	var fling := 1.0 - pow(1.0 - life, 2.4)
+	for index in range(count):
+		var ray := heading.rotated(lerpf(-0.97, 0.97, float(index) / (count - 1)))
+		var distance := 5.0 + fling * (27.0 + (index % 4) * 7.0) * (1.13 if accent else 1.0)
+		var chip := place + ray * distance + Vector2(0, life * life * 10.0)
+		var span := (8.0 + 2.0 * float(index % 3)) * (1.15 if accent else 1.0)
+		var turn := ray.rotated(life * (2.8 if index % 2 == 0 else -2.8))
+		_stroke(chip - turn * span, chip, 2.0, 2.9, Color(pigment.lerp(light, 0.53 if index % 3 == 0 else 0.12), fade), false)
 
 func _cone_arc_angle(radius: float, half_angle: float, boost: float) -> float:
-	# Width in Model.contains is measured along the forward axis.
+	# The game's cone checks its width along the forward axis.
 	var slope := tan(half_angle) * boost
 	return minf(PI * 0.5, atan(slope) + asin(minf(1.0, 12.0 * boost / (radius * sqrt(1.0 + slope * slope)))))
 
-func _fill(points: Array[Vector2], color: Color) -> void:
-	var path := PackedVector2Array(points)
-	var fully_inside := points.all(func(point: Vector2) -> bool: return _projection.field.has_point(point))
-	if fully_inside:
-		_canvas.draw_colored_polygon(_projected(path), color)
+func _stroke(start: Vector2, finish: Vector2, heel: float, tip: float, tint: Color, world := true) -> void:
+	var length := start.distance_to(finish)
+	if length < 0.5 or tint.a < 0.01:
 		return
-	for clipped in Geometry2D.intersect_polygons(path, _floor):
-		var projected := _projected(clipped)
-		# A grazing wave can clip down to a zero-area sliver at a corner.
-		if not Geometry2D.triangulate_polygon(projected).is_empty():
-			_canvas.draw_colored_polygon(projected, color)
+	var direction := (finish - start) / length
+	var normal := direction.orthogonal()
+	var path := PackedVector2Array([start - normal * heel, finish - normal * tip, finish + normal * tip, start + normal * heel])
+	var uv := PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN])
+	if not world:
+		_canvas.draw_polygon(path, PackedColorArray([tint]), uv, _bristles)
+		return
+	_patch(path, uv, tint, func(point: Vector2) -> Vector2:
+		var offset := point - start
+		var along := clampf(offset.dot(direction) / length, 0.0, 1.0)
+		var wide := lerpf(heel, tip, along)
+		return Vector2(along, clampf(0.5 + offset.dot(normal) / (wide * 2.0), 0.0, 1.0)))
+
+func _arc_stroke(origin: Vector2, radius: float, start: float, sweep: float, width: float, tint: Color, flipped := false) -> void:
+	if radius < 2.0 or width < 0.5 or tint.a < 0.01:
+		return
+	var count := maxi(2, ceili(sweep * maxf(radius, 96.0) / 18.0))
+	var path := PackedVector2Array()
+	var uv := PackedVector2Array()
+	for index in range(count + 1):
+		var turn := float(index) / count
+		path.append(origin + Vector2.from_angle(start + sweep * turn) * radius)
+		uv.append(Vector2(1.0 - turn if flipped else turn, 0.0))
+	for index in range(count, -1, -1):
+		var turn := float(index) / count
+		path.append(origin + Vector2.from_angle(start + sweep * turn) * (radius - width))
+		uv.append(Vector2(1.0 - turn if flipped else turn, 1.0))
+	_patch(path, uv, tint, func(point: Vector2) -> Vector2:
+		var delta := point - origin
+		var turn := clampf(wrapf(delta.angle() - start, -PI, PI) / sweep, 0.0, 1.0)
+		return Vector2(1.0 - turn if flipped else turn, clampf((radius - delta.length()) / width, 0.0, 1.0)))
+
+func _patch(path: PackedVector2Array, uv: PackedVector2Array, tint: Color, uv_at: Callable, texture: Texture2D = null) -> void:
+	var pigment := _bristles if texture == null else texture
+	var colors := PackedColorArray([tint])
+	for point in path:
+		if _projection.field.has_point(point):
+			continue
+		for clipped in Geometry2D.intersect_polygons(path, _floor):
+			var projected := _projected(clipped)
+			if Geometry2D.triangulate_polygon(projected).is_empty():
+				continue
+			var clipped_uv := PackedVector2Array()
+			for vertex in clipped:
+				clipped_uv.append(uv_at.call(vertex))
+			_canvas.draw_polygon(projected, colors, clipped_uv, pigment)
+		return
+	_canvas.draw_polygon(_projected(path), colors, uv, pigment)
 
 func _projected(path: PackedVector2Array) -> PackedVector2Array:
 	var transformed := PackedVector2Array()
 	for point in path:
 		transformed.append(_projection.to_screen(point))
 	return transformed
-
-func _line(a: Vector2, b: Vector2, color: Color, width: float) -> void:
-	var segment := StageProjection.clip_floor_segment(a, b, _projection.field)
-	if segment.size() == 2 and not segment[0].is_equal_approx(segment[1]):
-		var start := _projection.to_screen(segment[0])
-		var finish := _projection.to_screen(segment[1])
-		if _ink_edge and width >= 1.65:
-			_canvas.draw_line(start, finish, Color(0.20, 0.17, 0.15, color.a * 0.58), width + 1.7, true)
-		_canvas.draw_line(start, finish, color, width, true)
-
-func _stencil(index: int, center: Vector2, tangent: Vector2, size: Vector2, color: Color) -> void:
-	var x := tangent * size.x * 0.5
-	var y := tangent.orthogonal() * size.y * 0.5
-	var corners := PackedVector2Array([center - x - y, center + x - y, center + x + y, center - x + y])
-	for point in corners:
-		if not _projection.field.has_point(point):
-			return
-	var source: Rect2 = STENCIL_REGIONS[index]
-	var uv_start := source.position / STENCILS.get_size()
-	var uv_end := source.end / STENCILS.get_size()
-	var uv := PackedVector2Array([uv_start, Vector2(uv_end.x, uv_start.y), uv_end, Vector2(uv_start.x, uv_end.y)])
-	_canvas.draw_polygon(_projected(corners), PackedColorArray([color]), uv, STENCILS)

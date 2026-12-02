@@ -41,9 +41,10 @@ func _run() -> void:
 	if capture:
 		await _traveler_frames()
 		stage._start_escort(false)
+	_process_ticks(ceili(Model.PREP / Model.STEP) + 1)
 	stage.model.escort.charms = 1
-	stage.model.escort._hurt(stage.model)
-	_process_ticks(260)
+	_hit_for_test(stage.model)
+	_process_ticks(32)
 	_check(stage.model.state == Model.State.LOST and _button("重试第二关") != null, "Before the bridge failure offers a full restart")
 	_click_button("重试第二关")
 	_check(stage.model.escort.charms == 3 and stage.model.escort.traveler.x == 0.0, "Full restart restores charms at the forest entry")
@@ -62,8 +63,22 @@ func _run() -> void:
 	lost.escort.protected_until = -1
 	lost.escort.shield_until = -1
 	lost.escort.charms = 1
-	lost.escort._hurt(lost)
-	_process_ticks(2)
+	stage._arena_state_changed()
+	_hit_for_test(lost)
+	_process_ticks(1)
+	var fail_time := lost.time
+	_check(lost.state == Model.State.LOST and stage.arena.holds_escort_result() and not stage.cover.visible,
+		"The last charm freezes combat before showing the result")
+	await _frame("last-charm")
+	var contact_age: float = stage.arena._escort_hurt.age
+	stage._lose_focus()
+	_process_ticks(36)
+	_check(stage.arena._escort_hurt.age == contact_age and lost.time == fail_time and not stage.cover.visible,
+		"Focus loss freezes the final impact and the pending result")
+	stage._gain_focus()
+	_process_ticks(15)
+	_check(not stage.cover.visible and lost.time == fail_time, "The final impact gets its full moment with combat frozen")
+	_process_ticks(16)
 	_check(_button("从桥后重试") != null, "After bridge failure offers the bridge checkpoint")
 	await _frame("bridge-retry")
 	_click_button("从桥后重试")
@@ -241,20 +256,48 @@ func _traveler_frames() -> void:
 	_process_ticks(260)
 	game.position = escort.traveler - Vector2(63, 0)
 	await _frame("side-by-side")
-	_bridge_warning(game)
+	var badger := _bridge_warning(game)
 	game.position = escort.traveler - Vector2(63, 0)
 	_process_ticks(1)
 	_check(not escort.blocked.is_empty(), "Wait for the stationary traveler capture")
 	await _frame("bridge-warning")
-	escort._hurt(game)
-	for index in range(8):
-		_process_ticks(1)
-		if int(game.time * 21.0) % 2 == 0:
-			break
-	await _frame("hurt")
+	_strike_rush(game, badger, Vector2.DOWN)
+	_process_ticks(3)
+	_check(escort.charms == 2 and stage.arena.escort_hurt_strength() > 0.0 and "2/3" in stage.lamp_label.text
+		and stage.escort_hurt_audio.playing == not stage.muted, "The same tick updates the charm count and gives the hurt cue")
+	await _frame("bridge-hurt")
+	_process_ticks(28)
+	escort.protected_until = -1.0
 	escort.shield(game)
-	_process_ticks(6)
+	_process_ticks(1)
 	await _frame("ward")
+	_strike_rush(game, badger, Vector2.DOWN)
+	_process_ticks(3)
+	_check(escort.charms == 2 and stage.arena.escort_hurt_strength() == 0.0
+		and stage.escort_block_audio.playing == not stage.muted, "A blocked charge plays its own cue without staggering the traveler")
+	await _frame("bridge-block")
+	escort.traveler = Vector2(Escort.GATE - 225.0, Escort.trail_y(Escort.GATE - 225.0))
+	game.position = escort.traveler - Vector2(64, 0)
+	var lantern := escort._arrive(game, Escort.Kind.LANTERN, 1.0)
+	lantern.unit.position = escort.traveler + Vector2(21, -10)
+	escort._arrive(game, Escort.Kind.SHIELD, -1.0)
+	escort.finish(game)
+	_process_ticks(3)
+	_check(stage.feedback == "护符碎裂", "A checkpoint cue cannot bury a same-step charm loss")
+	await _frame("gate-hurt")
+
+func _hit_for_test(game: Model) -> void:
+	game.escort._hurt(game, game.escort.traveler - Vector2(20, 0), Vector2.RIGHT, Escort.Kind.SHIELD)
+
+func _strike_rush(game: Model, badger: Escort.Threat, direction: Vector2) -> void:
+	var foot := game.escort.traveler
+	badger.rush = Escort.Rush.CHARGE
+	badger.struck = false
+	badger.previous = foot - direction * 46.0
+	badger.unit.position = foot + direction * 14.0
+	badger.target = foot + direction * 100.0
+	badger.until = game.time + 1.0
+	game.escort.finish(game)
 
 func _escort_model() -> Model:
 	var game := Model.new(true)
@@ -299,10 +342,10 @@ func _mechanics() -> void:
 		"Ward expires one and a half beats after wave contact")
 	_model_ticks(ward, ceili(Model.BEAT / Model.STEP) + 1)
 	_check(ward.escort.shield_until > ward.time, "The guard still covers after one beat")
-	ward.escort._hurt(ward)
+	_hit_for_test(ward)
 	_check(ward.escort.charms == 3 and ward.escort.shields_used == 1 and ward.escort.shield_until < ward.time, "The ward absorbs exactly one attack")
-	ward.escort._hurt(ward)
-	ward.escort._hurt(ward)
+	_hit_for_test(ward)
+	_hit_for_test(ward)
 	_check(ward.escort.charms == 2, "Post-impact protection prevents immediate double loss")
 
 	var expired := _escort_model()
@@ -318,8 +361,38 @@ func _mechanics() -> void:
 	_model_ticks(expired, 1)
 	_check(expired.escort.shield_until > expired.time, "The later on-beat cast applies a fresh ward")
 	_model_ticks(expired, ceili(1.5 * Model.BEAT / Model.STEP) + 1)
-	expired.escort._hurt(expired)
+	_hit_for_test(expired)
 	_check(expired.escort.charms == 2 and expired.escort.shields_used == 0, "An expired ward no longer absorbs an attack")
+	_check_contact_events()
+
+func _check_contact_events() -> void:
+	for shielded in [false, true]:
+		var game := _escort_model()
+		var escort := game.escort
+		var badger := escort._arrive(game, Escort.Kind.BADGER, -1.0)
+		if shielded:
+			escort.shield(game)
+		_strike_rush(game, badger, Vector2.DOWN)
+		var impact := game.events.back() as Dictionary
+		_check(impact.get("kind") == ("escort_block" if shielded else "escort_hurt")
+			and impact.get("contact") == escort.traveler and impact.get("direction") == Vector2.DOWN
+			and impact.get("attacker") == Escort.Kind.BADGER and impact.get("charms_after") == (3 if shielded else 2),
+			"The same swept contact reports source direction and either a brace or a charm lost")
+		if not shielded:
+			var event_count := game.events.size()
+			_strike_rush(game, badger, Vector2.UP)
+			_check(game.events.size() == event_count and escort.charms == 2, "Protection ignores repeated contact feedback")
+	for attacker in [Escort.Kind.LANTERN, Escort.Kind.SHIELD]:
+		var game := _escort_model()
+		var escort := game.escort
+		var threat := escort._arrive(game, attacker, 1.0)
+		var at := escort.traveler + Vector2(18, -8)
+		threat.unit.position = at
+		escort.finish(game)
+		var impact := game.events.back() as Dictionary
+		_check(impact.get("kind") == "escort_hurt" and impact.get("contact") == at
+			and impact.get("direction") == at.direction_to(escort.traveler) and impact.get("attacker") == attacker,
+			"Contact from a lantern or shield uses its actual position")
 
 func _check_lantern_and_shield() -> void:
 	var game := _escort_model()
@@ -459,12 +532,12 @@ func _play(defensive: bool, capture_prefix := "", mixed := false) -> void:
 				if game.notes > before and instrument not in used:
 					used.append(instrument)
 		if capture and not rush_frame and escort.active_badger != null and Escort._on_bridge(escort.traveler.x):
-			rush_frame = true
 			var warning := escort.active_badger
-			_check(absf(warning.start.y - Escort.trail_y(warning.start.x)) <= 56.0
-				and absf(warning.target.y - Escort.trail_y(warning.target.x)) <= 56.0,
-				"The scheduled bridge rush starts and finishes on the deck")
-			await _frame(capture_prefix + "rush-line")
+			if Escort._on_bridge(warning.start.x) and Escort._on_bridge(warning.target.x) \
+					and absf(warning.start.y - Escort.trail_y(warning.start.x)) <= 56.0 \
+					and absf(warning.target.y - Escort.trail_y(warning.target.x)) <= 56.0:
+				rush_frame = true
+				await _frame(capture_prefix + "rush-line")
 		if capture and not mix_frame and escort.threats.values().any(func(t: Escort.Threat) -> bool: return t.kind == Escort.Kind.LANTERN) 				and escort.threats.values().any(func(t: Escort.Threat) -> bool: return t.kind == Escort.Kind.SHIELD):
 			mix_frame = true
 			await _frame(capture_prefix + "mixed")

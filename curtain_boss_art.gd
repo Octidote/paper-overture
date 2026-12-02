@@ -28,12 +28,15 @@ const FLOOR_WIDTH_SCALE := 0.88
 const SIDE_BORDER := 60.0
 const PUPPET_SCALE := 1.04
 const MASK_SIZE := Vector2(39, 49) * PUPPET_SCALE
+const CUFF_EDGE := [Vector2(-14, 0), Vector2(-9, -10), Vector2(9, -10),
+	Vector2(14, 0), Vector2(9, 10), Vector2(-9, 10)]
 const MASK_EDGE := [Vector2(0.49, 0.060), Vector2(0.66, 0.082), Vector2(0.783, 0.173),
 	Vector2(0.838, 0.31), Vector2(0.814, 0.47), Vector2(0.715, 0.67),
 	Vector2(0.610, 0.798), Vector2(0.495, 0.89), Vector2(0.381, 0.798),
 	Vector2(0.277, 0.66), Vector2(0.185, 0.49), Vector2(0.133, 0.35),
 	Vector2(0.156, 0.225), Vector2(0.258, 0.127), Vector2(0.378, 0.074)]
-const MASK_LANDING := Vector2(WAIST.x + 154, 235)
+const MASK_RELEASE_TIME := 0.16
+const MASK_REST_SCALE := Vector2(0.96, 0.26)
 const ROBE_TOP := 135.0
 const WAIST_SEAM := 520.0
 const ROBE_WIDTH := 618.0
@@ -96,7 +99,7 @@ var player_clearance := Vector2.ZERO
 var stage_vertices := PackedVector2Array()
 var stage_uv := PackedVector2Array()
 var stage_indices := PackedInt32Array()
-var mask_landing := _stage_point(MASK_LANDING)
+var mask_release := Transform2D.IDENTITY
 var traveler_seat := _stage_point(Vector2(328, 718))
 var drummer_seat := _stage_point(Vector2(944, 717))
 
@@ -200,7 +203,13 @@ func paint(run: Run, fraction: float) -> void:
 	if run.fighting() and run.action == Run.Action.ENTER:
 		rail_hands = 1.0 - smoothstep(0.0, 0.15, attack_age)
 	bow = _bow_amount(run, sample)
+	var mask_age := run.time - run.unmask_at
+	if mask_age >= MASK_RELEASE_TIME and mask_age < Run.MASK_LAND_TIME:
+		var release_at := run.unmask_at + MASK_RELEASE_TIME
+		_pose(run, release_at, release_at - run.attack_at)
+		mask_release = _peeling_mask(_mask_drop_side(run), MASK_RELEASE_TIME)
 	_pose(run, sample, attack_age)
+	_draw_mask_on_stage(run, mask_age)
 	if stage_presence > 0.0:
 		_draw_foot_shadow(run, sample)
 	if run.fighting():
@@ -322,17 +331,19 @@ func foreground(run: Run) -> void:
 
 func _guard_contact(run: Run) -> void:
 	var progress := clampf((run.time - run.guard_at) / Run.GUARD_FEEDBACK_TIME, 0.0, 1.0)
-	var side := -1.0 if run.guard_side == 0 else 1.0
-	var at := hands[run.guard_side] + SleeveArt.hem_offset(side, cloth_angles[run.guard_side]) * size_scale * 0.30
-	var ink := Color("#dbaf85")
-	var sway := smoothstep(0.0, 1.0, progress)
-	var edge := PackedVector2Array([at + Vector2(-17, 5) * (1.0 + sway),
-		at + Vector2(-6, -3), at + Vector2(5, -4), at + Vector2(20, 2) * (1.0 + sway)])
-	canvas.draw_polyline(edge, Color(ink, (1.0 - progress) * 0.85), 2.0, true)
+	var at := view.to_screen(run.guard_point)
+	var ink := Color("#d3a07f")
+	var ease_out := smoothstep(0.0, 1.0, progress)
+	var opacity := 1.0 - smoothstep(0.17, 1.0, progress)
+	var edge := PackedVector2Array([at + Vector2(-18 - 8 * ease_out, 4),
+		at + Vector2(-7, -5), at, at + Vector2(8, -6), at + Vector2(20 + 8 * ease_out, 1)])
+	canvas.draw_colored_polygon(PackedVector2Array([edge[0], edge[1], edge[3], edge[4],
+		at + Vector2(3, 5)]), Color(Color("#4f2e25"), opacity))
+	canvas.draw_polyline(edge, Color(ink, opacity), 2.5, true)
 	for direction in [-1.0, 1.0]:
-		var chip := at + Vector2(direction * (12.0 + sway * 28.0), 3.0 - sin(sway * PI) * 7.0)
+		var chip := at + Vector2(direction * (12.0 + ease_out * 22.0), 3.0 - sin(ease_out * PI) * 7.0)
 		canvas.draw_colored_polygon(PackedVector2Array([chip + Vector2(-5, 0), chip + Vector2(2, -3),
-			chip + Vector2(6, 1), chip + Vector2(-1, 3)]), Color(ink, 1.0 - progress))
+			chip + Vector2(6, 1), chip + Vector2(-1, 3)]), Color(ink, opacity * 0.75))
 
 static func curtains(target: Node2D, opening: float, opacity := 1.0) -> void:
 	var half := SIZE.x * 0.5
@@ -687,47 +698,112 @@ func _draw_cutout(texture: Texture2D, source: Rect2, extent: Rect2, pose: Transf
 
 func _face(run: Run, fade: float) -> void:
 	var exposure := run.weak_edge_strength()
+	var rim_width := lerpf(1.3, 4.0, exposure * exposure)
 	if run.folds >= Run.MASK_FOLDS and run.phase != Run.Phase.MASK:
-		var drop := smoothstep(0.06, Run.UNMASK_TIME - 0.09, run.age) if run.phase == Run.Phase.UNMASK else 1.0
-		_draw_empty_face_edge(fade * smoothstep(0.10, 0.44, drop))
-		var at := face.lerp(mask_landing, drop) + Vector2(0, -58.0 * sin(drop * PI))
-		var tone := Color.WHITE.lerp(Color("#746659"), drop)
-		_draw_mask(at, MASK_SIZE * lerpf(1.0, 0.48, drop), lerpf(head.get_rotation(), 0.70, drop), tone)
+		var elapsed := run.time - run.unmask_at
+		var empty_edge := smoothstep(0.025, 0.31, elapsed)
+		if run.phase == Run.Phase.UNMASK:
+			_glow(face + Vector2(11.0 * _mask_drop_side(run), 2), Vector2(34, 38),
+				Color(0.95, 0.60, 0.25, empty_edge * (1.0 - smoothstep(0.32, 0.60, elapsed)) * 0.32))
+		_draw_empty_face_edge(fade * empty_edge)
+		if elapsed >= 0.0 and elapsed < MASK_RELEASE_TIME:
+			_draw_loose_mask(_peeling_mask(_mask_drop_side(run), elapsed), Color.WHITE, 1.0)
+		elif elapsed < Run.MASK_LAND_TIME and elapsed >= MASK_RELEASE_TIME:
+			_draw_flying_mask(run, elapsed)
 		if exposure > 0.0:
 			var cuff := hands[run.active_side]
-			_glow(cuff, Vector2(41, 33), Color(0.98, 0.59, 0.23, exposure * 0.45))
-			_cuff_shape(cuff, Color(GOLD, exposure), Color("#76381f"))
+			_glow(cuff, Vector2(45, 37), Color(0.98, 0.59, 0.23, exposure * exposure * 0.60))
+			_cuff_shape(cuff, Color(GOLD.lerp(WHITE, exposure * exposure), exposure),
+				Color("#76381f"), rim_width)
 		return
 	var angle := head.get_rotation()
 	var extent := MASK_SIZE * lerpf(1.0, 1.12, bow)
 	if exposure > 0.0:
-		_glow(face, Vector2(49, 43), Color(0.96, 0.64, 0.32, exposure * 0.37))
+		_glow(face, Vector2(53, 48), Color(0.96, 0.64, 0.32, exposure * exposure * 0.56))
 	_draw_mask(face, extent, angle, Color(1.0, 1.0, 1.0, fade))
 	if exposure > 0.0:
 		var rim := PackedVector2Array()
 		for point: Vector2 in MASK_EDGE:
 			rim.append(face + ((point - Vector2(0.5, 0.5)) * (extent + Vector2(2, 2))).rotated(angle))
 		rim.append(rim[0])
-		canvas.draw_polyline(rim, Color("#4b281b"), 4.4, true)
-		canvas.draw_polyline(rim, Color(WHITE, exposure), 2.25, true)
-	for index in range(run.folds):
-		var crease := head * (FACE_OFFSET + Vector2(4.0 - 3.0 * index, -7.0 + index * 7.0))
-		var line := PackedVector2Array([crease + Vector2(-12, -9), crease + Vector2(-6, 1), crease,
-			crease + Vector2(5, 7), crease + Vector2(9, 8)])
+		canvas.draw_polyline(rim, Color("#4b281b"), rim_width + 2.4, true)
+		canvas.draw_polyline(rim, Color(WHITE, exposure), rim_width, true)
+	_draw_mask_creases(Transform2D(angle, face), run.folds, fade, run.time - run.last_impact)
+
+func _draw_mask_creases(pose: Transform2D, folds: int, fade: float, impact_age := INF) -> void:
+	for index in range(folds):
+		var crease := Vector2(4.0 - 3.0 * index, -7.0 + index * 7.0)
+		var line := PackedVector2Array([pose * (crease + Vector2(-12, -9)), pose * (crease + Vector2(-6, 1)),
+			pose * crease, pose * (crease + Vector2(5, 7)), pose * (crease + Vector2(9, 8))])
 		canvas.draw_polyline(line, Color(0.42, 0.19, 0.12, fade), 1.5, true)
-		if index == run.folds - 1 and run.time - run.last_impact < 0.30:
-			var flare := 1.0 - smoothstep(0.08, 0.30, run.time - run.last_impact)
-			var flap := PackedVector2Array([line[0], line[1], line[2], line[3], crease + Vector2(10, -9) * flare])
+		if index == folds - 1 and impact_age < 0.30:
+			var flare := 1.0 - smoothstep(0.08, 0.30, impact_age)
+			var flap := PackedVector2Array([line[0], line[1], line[2], line[3], pose * (crease + Vector2(10, -9) * flare)])
 			canvas.draw_colored_polygon(flap, Color(WHITE, flare * 0.86))
 			canvas.draw_polyline(line, Color("#54291f"), 2.0, true)
 
-func _cuff_shape(at: Vector2, edge_color: Color, fill: Color) -> void:
-	var edge := PackedVector2Array([at + Vector2(-14, 0), at + Vector2(-9, -10), at + Vector2(9, -10),
-		at + Vector2(14, 0), at + Vector2(9, 10), at + Vector2(-9, 10)])
+func _mask_drop_side(run: Run) -> float:
+	return 1.0 if run.unmask_feet.x <= view.field.get_center().x else -1.0
+
+func _mask_landing(run: Run) -> Vector2:
+	var safe_floor := view.field.grow(-32.0)
+	var landing := run.unmask_feet + Vector2(112.0 * _mask_drop_side(run), 18.0)
+	return view.to_screen(landing.clamp(safe_floor.position, safe_floor.end))
+
+func _peeling_mask(side: float, elapsed: float) -> Transform2D:
+	var fold := smoothstep(0.0, MASK_RELEASE_TIME, elapsed)
+	var pin := Vector2(-side * 11.0, -10.0)
+	var flap := Transform2D(side * 0.22 * fold, Vector2(lerpf(1.0, 0.76, fold), 1.0),
+		-side * 0.21 * fold, Vector2.ZERO)
+	flap.origin = pin - flap * pin
+	return Transform2D(head.get_rotation(), face) * flap
+
+func _draw_flying_mask(run: Run, elapsed: float) -> void:
+	var side := _mask_drop_side(run)
+	var falling := inverse_lerp(MASK_RELEASE_TIME, Run.MASK_LAND_TIME, elapsed)
+	var flip := cos(PI * falling)
+	var face_width := maxf(0.13, absf(flip))
+	var scale := mask_release.get_scale().lerp(MASK_REST_SCALE, smoothstep(0.48, 1.0, falling))
+	scale.x *= face_width if flip >= 0.0 else -face_width
+	var landing := _mask_landing(run)
+	var at := mask_release.origin.lerp(landing, falling)
+	at.y = lerpf(mask_release.origin.y, landing.y, falling * falling)
+	var turn := lerp_angle(mask_release.get_rotation(), side * 0.18, falling) + side * 0.72 * sin(PI * falling)
+	var pose := Transform2D(turn, scale, mask_release.get_skew() * (1.0 - falling), at)
+	var back := smoothstep(0.45, 0.70, falling)
+	_draw_loose_mask(pose, Color.WHITE.lerp(Color("#ad9275"), back), 1.0 - back)
+
+func _draw_mask_on_stage(run: Run, elapsed: float) -> void:
+	if elapsed < MASK_RELEASE_TIME:
+		return
+	var travel := clampf(inverse_lerp(MASK_RELEASE_TIME, Run.MASK_LAND_TIME, elapsed), 0.0, 1.0)
+	var landing := _mask_landing(run)
+	var shadow := view.to_screen(run.unmask_feet).lerp(landing, travel)
+	canvas.draw_set_transform(shadow, 0.0, Vector2(1.0, 0.36))
+	canvas.draw_circle(Vector2.ZERO, lerpf(17.0, 23.0, travel), Color(0.03, 0.06, 0.04, lerpf(0.16, 0.54, travel)),
+		true, -1.0, true)
+	canvas.draw_set_transform(Vector2.ZERO)
+	if elapsed >= Run.MASK_LAND_TIME:
+		var settle := clampf(inverse_lerp(Run.MASK_LAND_TIME, Run.UNMASK_TIME, elapsed), 0.0, 1.0)
+		var bounce := 8.0 * sin(PI * settle) * (1.0 - settle)
+		var side := _mask_drop_side(run)
+		var pose := Transform2D(side * (0.18 - 0.048 * bounce), MASK_REST_SCALE * Vector2(-1, 1),
+			0.0, landing - Vector2(0, bounce))
+		_draw_loose_mask(pose, Color("#ad9275"), 0.0)
+
+func _draw_loose_mask(pose: Transform2D, tone: Color, cracks: float) -> void:
+	_draw_cutout(MASK, Rect2(Vector2.ZERO, MASK.get_size()), Rect2(-MASK_SIZE * 0.5, MASK_SIZE), pose, tone)
+	if cracks > 0.01:
+		_draw_mask_creases(pose, Run.MASK_FOLDS, cracks)
+
+func _cuff_shape(at: Vector2, edge_color: Color, fill: Color, width := 2.3) -> void:
+	var edge := PackedVector2Array()
+	for point: Vector2 in CUFF_EDGE:
+		edge.append(at + point)
 	canvas.draw_colored_polygon(edge, fill)
 	edge.append(edge[0])
-	canvas.draw_polyline(edge, Color("#4b281b").lerp(Color.TRANSPARENT, 1.0 - edge_color.a), 4.6, true)
-	canvas.draw_polyline(edge, edge_color, 2.3, true)
+	canvas.draw_polyline(edge, Color("#4b281b").lerp(Color.TRANSPARENT, 1.0 - edge_color.a), width + 2.3, true)
+	canvas.draw_polyline(edge, edge_color, width, true)
 	canvas.draw_circle(at, 3.2, Color(WHITE, edge_color.a), true, -1.0, true)
 
 func _draw_empty_face_edge(fade: float) -> void:

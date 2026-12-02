@@ -7,6 +7,8 @@ const BEAT := 60.0 / 112.0
 const WINDOW := 0.100
 const STEP := 1.0 / 120.0
 const PREP := 4.0 * BEAT
+const WAVE_TAIL := 0.30
+const ECHO_TAIL := 0.20
 const FIELD := Rect2(48, 37, 864, 486)
 const LAMP := Vector2(480, 270)
 const LAMP_RADIUS := 32.0
@@ -56,6 +58,16 @@ class Shot:
 	var damage := 1.0
 	var nearest_first := false
 	var lantern_burst := false
+
+	func travel_time() -> float:
+		return range_px / speed
+
+	func is_propagating() -> bool:
+		return age < travel_time()
+
+	func is_expired() -> bool:
+		var tail := 0.18 if lantern_burst else ECHO_TAIL if echo else WAVE_TAIL
+		return age > travel_time() + tail
 
 var state: State = State.READY
 var time := 0.0
@@ -330,11 +342,11 @@ func _advance_shots(dt: float) -> void:
 				direction = shot.origin.direction_to(monster.position)
 			_push(monster, direction, force, shot.chain, shot.tint, shot)
 	for index in range(shots.size() - 1, -1, -1):
-		if shots[index].age > shots[index].range_px / shots[index].speed + 0.18:
+		if shots[index].is_expired():
 			shots.remove_at(index)
 
 func _advance_shot(shot: Shot, dt: float) -> bool:
-	var propagate := shot.age < shot.range_px / shot.speed
+	var propagate := shot.is_propagating()
 	shot.age += dt
 	shot.travel = minf(shot.range_px, shot.age * shot.speed)
 	return propagate

@@ -70,6 +70,7 @@ func _run() -> void:
 	_aim(run.weak_point())
 	_check(run.position == Boss.START and run.model.shots.is_empty(), "Reveal blocks moving and playing")
 	await _frame("reveal")
+	await _check_guide()
 	_wait_phase(Boss.Phase.MASK)
 	_check(run.position == Boss.START and run.action == Boss.Action.ENTER, "The main encounter starts behind the rail")
 	_tick(Boss.ENTRY_TIME * 0.64)
@@ -88,6 +89,8 @@ func _run() -> void:
 	_click(_button("重试本关"))
 	run = stage.boss
 	_check(run.position == Boss.START and run.stamina == 3, "Retry resets the fight")
+	_check(run.unmask_at == INF, "A fresh fight has no mask prop on the floor")
+	_check(not stage._boss_guide_auto and stage._boss_guide_page < 0, "Retry goes straight to the normal reveal")
 	await _check_clearance()
 	_exercise_contacts()
 	_exercise_switching_after_intercept()
@@ -112,6 +115,74 @@ func _run() -> void:
 	if failures == 0:
 		print("PASS final boss: instrument %d, both attacks, wave interception, live weak points, outro and save." % instrument)
 	quit(1 if failures else 0)
+
+
+func _check_guide() -> void:
+	for step in range(ceili(Boss.INTRO_TIME / Model.STEP) + 1):
+		if run.phase == Boss.Phase.AWAIT_CHALLENGE:
+			break
+		stage._process_boss(Model.STEP)
+	_check(stage._boss_guide_page == 0 and not stage._boss_guide_seen, "A legacy save opens the guide after a direct reveal")
+	await process_frame
+	await _frame("guide-sweep")
+	var frozen := run.time
+	var key := stage.preferences.keys[4]
+	_key(key)
+	_click_at(Vector2(625, 390))
+	_tick(0.6, Vector2.RIGHT)
+	_check(run.time == frozen and run.position == Boss.START and run.model.shots.is_empty()
+		and run.stamina == 3 and run.health_remaining() == 5 and stage._boss_guide_page == 0,
+		"The guide ignores movement, play, and clicks on the diagram")
+	if "--skip-guide-key" in OS.get_cmdline_user_args():
+		_key(KEY_ESCAPE)
+	elif "--skip-guide-button" in OS.get_cmdline_user_args():
+		_click(_button("跳过教学"))
+	else:
+		var next := _button("下一页")
+		stage._lose_focus()
+		_click(next)
+		_key(KEY_ESCAPE)
+		_check(stage._boss_guide_page == 0 and run.phase == Boss.Phase.AWAIT_CHALLENGE, "An unfocused window cannot advance or skip")
+		stage._gain_focus()
+		_click_at(next.get_global_transform_with_canvas() * (next.size * 0.5), true)
+		_check(stage._boss_guide_page == 0, "Double clicks are ignored on the guide")
+		_click(next)
+		await process_frame
+		_check(stage._boss_guide_page == 1, "Mouse advances one guide page")
+		await _frame("guide-papers")
+		_click(_button("上一页"))
+		await process_frame
+		_check(stage._boss_guide_page == 0, "Previous returns to the first guide page")
+		_key(KEY_ENTER)
+		await process_frame
+		_check(stage._boss_guide_page == 1, "Enter advances the focused button")
+		var held := InputEventKey.new()
+		held.keycode = KEY_ENTER
+		held.physical_keycode = KEY_ENTER
+		held.pressed = true
+		held.echo = true
+		root.push_input(held, true)
+		_check(stage._boss_guide_page == 1, "Holding Enter does not turn another page")
+		stage.preferences.keys[4] = KEY_J
+		_key(KEY_ENTER)
+		await process_frame
+		_check(stage._boss_guide_page == 2 and not stage._boss_guide_seen, "Entering the last page still cannot start the fight")
+		var found_binding := false
+		for child in stage.cover_copy.get_children():
+			if child is Label and child.text.contains("或按 J"):
+				found_binding = true
+		_check(found_binding, "The counter page names the remapped attack key")
+		await _frame("guide-counter")
+		_key(KEY_TAB)
+		_check(root.gui_get_focus_owner() == _button("跳过教学"), "Tab reaches the skip button")
+		_button("开始挑战").grab_focus()
+		_key(KEY_ENTER)
+		stage.preferences.keys[4] = key
+	_check(stage._boss_guide_seen and stage._boss_guide_page < 0 and run.phase == Boss.Phase.READY
+		and run.position == Boss.START and run.age == 0.0 and run.time == frozen, "Guide exit starts the same fresh two-beat count-in")
+	var saved := ConfigFile.new()
+	_check(saved.load(stage.progress_path) == OK and saved.get_value("story", "boss_guide_seen", false)
+		and saved.get_value("story", "cleared_chapters") == [1, 2, 3], "The guide is remembered without recording a boss clear")
 
 
 func _check_clearance() -> void:
@@ -211,6 +282,7 @@ func _exercise_contacts() -> void:
 	_model_tick(test, open + 0.16)
 	_check(test.health_remaining() == 4 and test.last_impact >= open, "A pre-fired wave hits only when it arrives during the moving opening")
 	_check(test.weak_edge_strength() == 0.0, "A confirmed hit removes the exposed edge in the same step")
+	_exercise_guard_feedback()
 	_exercise_misses()
 	var corner := Boss.new(Model.new())
 	for at in [Boss.BOSS_AREA.position, Boss.BOSS_AREA.end]:
@@ -220,6 +292,39 @@ func _exercise_contacts() -> void:
 		var retreat := corner.foot_at(1.0 + Boss.RECOVER_TIME + Boss.OPEN_TIME)
 		_check(Boss.BOSS_AREA.grow(0.02).has_point(retreat) and is_equal_approx(at.distance_to(retreat), Boss.RETREAT_DISTANCE),
 			"Corner chooses an in-bounds retreat instead of stopping at the edge")
+
+func _exercise_guard_feedback() -> void:
+	for outcome in ["guard", "miss", "hit"]:
+		var model := Model.new(true)
+		model.state = Model.State.FIGHT
+		model.equipped = 0
+		var fight := Boss.new(model)
+		fight._enter(Boss.Phase.MASK)
+		fight.position = Vector2(480, 470)
+		fight.boss_feet = Vector2(480, 300)
+		fight._end_attack(fight.time)
+		if outcome != "guard":
+			_model_tick(fight, fight._weak_open + Model.STEP)
+		var launch := fight.time
+		var aim := fight.position.direction_to(fight.weak_point(launch + 0.12))
+		var shot := fight.fire(Vector2.DOWN if outcome == "miss" else aim, 0.0)
+		_model_tick(fight, launch + 0.18)
+		if outcome == "guard":
+			_check(fight.guard_at >= launch and fight.guard_at < fight._weak_open and fight.health_remaining() == 5,
+				"An early wave records one guard contact and does no damage")
+			var target := fight.weak_point(fight.guard_at)
+			_check(absf(target.distance_to(fight.guard_point) - Boss.WEAK_RADIUS) < 0.05
+				and absf(fight.guard_point.distance_to(shot.origin) - (fight.guard_at - launch) * shot.speed) < 0.05,
+				"The guard crease lies on the contact circle and the wave front")
+			_check(fight.events.count(Vector2i(Boss.Cue.GRAZE, fight.guard_side)) == 1,
+				"A guard contact plays one dull cue")
+		elif outcome == "miss":
+			_check(fight.guard_at == -INF and fight.last_impact == -INF and fight.vulnerable(fight.time),
+				"A misdirected wave leaves the opening and contact feedback untouched")
+		else:
+			_check(fight.guard_at == -INF and fight.health_remaining() == 4 and fight.weak_edge_strength() == 0.0,
+				"A properly aimed wave closes the opening and cracks the mask")
+
 
 func _exercise_misses() -> void:
 	for beyond_range in [false, true]:
@@ -317,9 +422,16 @@ func _route(instrument: int) -> void:
 			_tick(run._weak_close - run.time + Model.STEP)
 			_check(run.attack == Boss.Attack.PAPER, "The next dual-sleeve round starts with paper after a missed opening")
 			await _defend_to_open(hit)
+		var opening_edge := run.weak_edge_strength()
+		var hint := "瞄准面具" if hit == 0 else ("瞄准铜扣" if hit == 3 else "")
+		_check(opening_edge > 0.95 and run.hint() == hint, "Each opening flashes and teaches its target once")
+		if hit in [0, 3, 4]:
+			await _frame("opening-flash-%d" % hit)
 		var first_target := run.weak_point()
 		_tick(0.13)
 		_check(run.weak_point().distance_to(first_target) > 4.0, "A vulnerable target travels with the retreat")
+		_check(run.weak_edge_strength() > 0.0 and run.weak_edge_strength() < opening_edge,
+			"The early flash settles into the rim while the retreat is still vulnerable")
 		for step in range(115):
 			var delta := run.weak_point(run.time + 0.14) - run.position
 			if delta.length() <= [252.0, 168.0, 116.0][instrument]:
@@ -331,9 +443,11 @@ func _route(instrument: int) -> void:
 		if hit == 0:
 			var clock := run.time
 			var feet := run.boss_feet
+			var exposure := run.weak_edge_strength()
 			stage._lose_focus()
 			stage._process(0.32)
-			_check(run.time == clock and run.boss_feet == feet and stage.paused, "Focus loss freezes the retreat")
+			_check(run.time == clock and run.boss_feet == feet and run.weak_edge_strength() == exposure and stage.paused,
+				"Focus loss freezes the retreat and its cue")
 			stage._gain_focus()
 			_key(KEY_ESCAPE)
 		var next_beat := ceilf(run.time / Model.BEAT) * Model.BEAT
@@ -353,12 +467,52 @@ func _route(instrument: int) -> void:
 		_tick(0.045)
 		if hit == 2:
 			_check(run.phase == Boss.Phase.UNMASK, "Three cracks take off the mask")
-			await _frame("mask-drop")
-			_wait_phase(Boss.Phase.SLEEVES)
+			await _check_unmask()
 		if hit == 3:
 			_check(run.sleeve_left(0) == (instrument != 2) and run.sleeve_left(1) == (instrument == 2),
 				"Only the cuff that ends the current combination is torn")
 	_wait_phase(Boss.Phase.WON)
+
+
+func _check_unmask() -> void:
+	var art := stage.arena._boss_art
+	var started := run.unmask_at
+	var feet := run.unmask_feet
+	var landing := art._mask_landing(run)
+	var world_landing := stage.arena.projection.to_world(landing)
+	_check(stage.arena.projection.field.grow(-30.0).has_point(world_landing)
+		and absf(world_landing.x - feet.x) > 90.0, "The mask falls to a free side of the stage")
+	var times := [0.12, 0.33, 0.50, 0.65]
+	var frames := ["mask-peeling", "mask-edge-on", "mask-falling", "mask-landing"]
+	var next_frame := 0
+	var landing_cues := 0
+	for step in range(ceili(Boss.UNMASK_TIME / Model.STEP) + 2):
+		run.tick(Model.STEP)
+		var contact := run.events.count(Vector2i(Boss.Cue.MASK_LAND, 0))
+		landing_cues += contact
+		stage._process_boss(0.0)
+		var elapsed := run.time - started
+		if contact > 0:
+			_check(absf(elapsed - Boss.MASK_LAND_TIME) < Model.STEP + 0.0001,
+				"The paper tap is queued on the landing step")
+			_check(stage.boss_mask_land.playing == not stage.muted, "Mask landing respects the sound switch")
+		if next_frame < times.size() and elapsed >= times[next_frame]:
+			if next_frame == 1:
+				stage._lose_focus()
+				stage._process(0.27)
+				_check(stage.paused and run.time - started == elapsed and run.phase == Boss.Phase.UNMASK,
+					"Focus loss freezes the mask in flight")
+				stage._gain_focus()
+				_key(KEY_ESCAPE)
+			await _frame(frames[next_frame])
+			next_frame += 1
+		if run.phase == Boss.Phase.SLEEVES:
+			break
+	_check(landing_cues == 1 and run.phase == Boss.Phase.SLEEVES and run.health_remaining() == 2
+		and absf(run.time - started - Boss.UNMASK_TIME) < Model.STEP + 0.0001,
+		"The mask lands once and phase two starts on its original beat")
+	_check(art._mask_landing(run).is_equal_approx(landing), "The fallen mask stays put when phase two starts")
+	await _frame("mask-settled")
 
 
 func _defend_to_open(hit: int) -> void:
@@ -482,13 +636,14 @@ func _click(button: Button) -> void:
 	if button != null:
 		_click_at(button.get_global_transform_with_canvas() * (button.size * 0.5))
 
-func _click_at(at: Vector2) -> void:
+func _click_at(at: Vector2, double := false) -> void:
 	for down in [true, false]:
 		var event := InputEventMouseButton.new()
 		event.button_index = MOUSE_BUTTON_LEFT
 		event.position = at
 		event.global_position = at
 		event.pressed = down
+		event.double_click = double and down
 		root.push_input(event, true)
 
 func _frame(label: String) -> void:

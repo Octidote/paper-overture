@@ -5,7 +5,7 @@ const Model = preload("res://stage_model.gd")
 enum Phase { REVEAL, AWAIT_CHALLENGE, READY, MASK, UNMASK, SLEEVES, CODA, WON, LOST }
 enum Attack { SWEEP, PAPER }
 enum Action { ENTER, APPROACH, WINDUP, STRIKE, CHANGE, RECOVER, OPEN, STAGGER }
-enum Cue { DRUM, CLAPPER, SNAP, HURT, CURTAIN, PAPER_BREAK, GRAZE, LAND, SWEEP_LOCK, OPENING, FOOTSTEP }
+enum Cue { DRUM, CLAPPER, SNAP, HURT, CURTAIN, PAPER_BREAK, GRAZE, LAND, SWEEP_LOCK, OPENING, FOOTSTEP, MASK_LAND }
 
 const INTRO_TIME := 1.45
 const CURTAIN_PULL_TIME := 0.72
@@ -15,6 +15,7 @@ const MASK_FOLDS := 3
 const SLEEVE_COUNT := 2
 const MAX_HEALTH := MASK_FOLDS + SLEEVE_COUNT
 const UNMASK_TIME := 0.79
+const MASK_LAND_TIME := 0.58
 const DEFEAT_TIME := 0.88
 const START := Vector2(480, 335)
 const PLAY_AREA := Rect2(67, 152, 826, 349)
@@ -49,6 +50,7 @@ const STAGGER_TIME := 0.40
 const HURT_GRACE := 0.65
 const SHARD_TIME := 0.32
 const GUARD_FEEDBACK_TIME := 0.19
+const OPENING_FLASH_TIME := 0.20
 
 class FlyingPaper:
 	var origin := Vector2.ZERO
@@ -76,6 +78,7 @@ var last_impact := -INF
 var impact_point := Vector2.ZERO
 var impact_was_mask := true
 var guard_at := -INF
+var guard_point := Vector2.ZERO
 var guard_side := 0
 var on_beat_hit := false
 var position := START
@@ -89,6 +92,8 @@ var boss_feet := LANDING
 var boss_stride := 0.0
 var boss_motion := Vector2.ZERO
 var landed_at := INF
+var unmask_at := INF
+var unmask_feet := Vector2.ZERO
 var sweep_origin := LANDING
 var sweep_direction := Vector2.DOWN
 var sweep_locked := false
@@ -157,14 +162,17 @@ func vulnerable(stamp: float) -> bool:
 func weak_edge_strength() -> float:
 	if not vulnerable(time):
 		return 0.0
-	return lerpf(1.0, 0.76, smoothstep(0.04, 0.20, time - _weak_open))
+	return lerpf(1.0, 0.63, smoothstep(0.025, OPENING_FLASH_TIME, time - _weak_open))
 
 func hint() -> String:
-	if not can_move() or folds > 0:
+	if not fighting():
 		return ""
 	if vulnerable(time):
-		return "瞄准面具"
-	if fighting() and action in [Action.ENTER, Action.APPROACH, Action.WINDUP, Action.STRIKE]:
+		if phase == Phase.MASK and folds == 0:
+			return "瞄准面具"
+		if phase == Phase.SLEEVES and sleeve_left(0) and sleeve_left(1):
+			return "瞄准铜扣"
+	if phase == Phase.MASK and folds == 0 and action in [Action.ENTER, Action.APPROACH, Action.WINDUP, Action.STRIKE]:
 		return "躲开横扫" if attack == Attack.SWEEP else "躲开飞纸"
 	return ""
 
@@ -209,7 +217,7 @@ func tick(dt: float, movement := Vector2.ZERO) -> void:
 		position = (position + movement.limit_length() * Model.PLAYER_SPEED * dt).clamp(PLAY_AREA.position, PLAY_AREA.end)
 	model.position = position
 	moving = position != old_position
-	_advance_phase()
+	_advance_phase(previous_age)
 	if fighting():
 		_advance_attack(previous, old_position)
 	_advance_waves(previous)
@@ -237,13 +245,15 @@ func tick(dt: float, movement := Vector2.ZERO) -> void:
 	while not bursts.is_empty() and time - bursts[0].stamp > SHARD_TIME:
 		bursts.pop_front()
 
-func _advance_phase() -> void:
+func _advance_phase(previous_age: float) -> void:
 	match phase:
 		Phase.READY:
 			if age >= READY_TIME:
 				_enter(Phase.MASK)
 				_begin_round(time)
 		Phase.UNMASK:
+			if previous_age < MASK_LAND_TIME and age >= MASK_LAND_TIME:
+				events.append(Vector2i(Cue.MASK_LAND, 0))
 			if age >= UNMASK_TIME:
 				_enter(Phase.SLEEVES)
 				_next_attack = Attack.SWEEP
@@ -352,12 +362,14 @@ func _advance_waves(previous: float) -> void:
 				var last := weak_point(launch_until)
 				var contact := _wave_contact(shot, start, start, launch_until, first, last, WEAK_RADIUS)
 				if contact < INF:
+					var target := weak_point(contact)
 					if vulnerable(contact):
-						_hit(shot, contact, weak_point(contact))
+						_hit(shot, contact, target)
 						shot.range_px = minf(shot.range_px, shot.travel + (contact - start) * shot.speed)
 					elif not _guarded_shots.has(shot.id):
 						_guarded_shots[shot.id] = true
 						guard_at = contact
+						guard_point = target.move_toward(shot.origin, WEAK_RADIUS)
 						guard_side = active_side
 						if phase == Phase.MASK:
 							guard_side = int(shot.origin.x >= boss_feet.x)
@@ -365,7 +377,7 @@ func _advance_waves(previous: float) -> void:
 		model._advance_shot(shot, time - start)
 	for index in range(model.shots.size() - 1, -1, -1):
 		var shot := model.shots[index]
-		if shot.age > shot.range_px / shot.speed + 0.18:
+		if shot.is_expired():
 			_launch_times.erase(shot.id)
 			_guarded_shots.erase(shot.id)
 			model.shots.remove_at(index)
@@ -532,5 +544,8 @@ func _set_action(next: Action, stamp: float) -> void:
 func _enter(next: Phase) -> void:
 	phase = next
 	age = 0.0
+	if phase == Phase.UNMASK:
+		unmask_at = time
+		unmask_feet = boss_feet
 	if phase == Phase.LOST or phase == Phase.CODA:
 		papers.clear()

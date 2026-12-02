@@ -59,6 +59,7 @@ func _run() -> void:
 		_check(model.events.any(func(event: Dictionary) -> bool: return event.kind == "hit" and event.direct and event.on_beat),
 			"Direct hits supply their timing to the paper effects")
 
+	_check_spent_waves(scene)
 	var model := Model.new()
 	model.begin()
 	model.tick(Model.PREP)
@@ -100,8 +101,58 @@ func _run() -> void:
 	await process_frame
 	await create_timer(0.12).timeout
 	if not failed:
-		print("PASS projection, three mouse attacks, pose pause / resume and swap, direct hit cues, four ejection edges")
+		print("PASS projection, three mouse attacks, pose pause / resume and swap, inert ink traces, four ejection edges")
 	quit(1 if failed else 0)
+
+func _check_spent_waves(scene: Stage) -> void:
+	for index in range(3):
+		var model := Model.new(true)
+		model.start_practice()
+		model.position = Vector2(365.0, 322.0)
+		model.equipped = index
+		var shot := model.cast(Vector2.RIGHT)
+		_check(shot != null, "A trace test can cast instrument %d" % index)
+		if shot == null:
+			continue
+		var end := shot.travel_time()
+		for step in range(ceili(end / Model.STEP) + 1):
+			model._advance_shots(Model.STEP)
+		_check(not shot.is_propagating() and is_equal_approx(shot.travel, shot.range_px),
+			"Wave %d stops exactly at its reach" % index)
+		var target := model.spawn(shot.origin + shot.direction * (shot.range_px + 34.0), 0)
+		_check(not Model.contains(shot, target), "Target %d starts beyond the wave" % index)
+		model.events.clear()
+		target.position = shot.origin + shot.direction * 72.0
+		_check(Model.contains(shot, target), "Target %d walks into the area where the wave passed" % index)
+		for step in range(ceili(0.22 / Model.STEP)):
+			model._advance_shots(Model.STEP)
+		_check(model.shots.has(shot) and is_equal_approx(shot.travel, shot.range_px)
+			and shot.age - end > 0.20 and target.velocity.is_zero_approx()
+			and shot.hits.is_empty() and model.events.is_empty(),
+			"Established trace %d remains visible without new hits" % index)
+		for step in range(18):
+			model._advance_shots(Model.STEP)
+		_check(not model.shots.has(shot), "Trace %d is eventually discarded" % index)
+	scene._start_story_battle()
+	var game := scene.model
+	game.begin(false)
+	var trace := game.cast(Vector2.RIGHT)
+	_check(trace != null, "The story scene casts an attack for the freeze check")
+	if trace == null:
+		return
+	for step in range(ceili(trace.travel_time() / Model.STEP) + 10):
+		game._advance_shots(Model.STEP)
+	var age := trace.age
+	_check(not trace.is_propagating() and game.shots.has(trace), "Only the visual trace remains")
+	scene._lose_focus()
+	scene._process(0.16)
+	_check(scene.paused and trace.age == age, "A live visual trace freezes on focus loss")
+	scene._gain_focus()
+	scene._pause()
+	scene._process(Model.STEP * 1.1)
+	_check(not scene.paused and trace.age > age, "The same trace continues after resuming")
+	scene._start_story_battle()
+	_check(scene.model.shots.is_empty(), "Retry clears previous traces")
 
 func _check(condition: bool, reason: String) -> void:
 	if not condition:

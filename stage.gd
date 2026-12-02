@@ -22,6 +22,7 @@ const RehearsalAudio = preload("res://rehearsal_audio.gd")
 const RehearsalScore = preload("res://rehearsal_score.gd")
 const Glyph = preload("res://instrument_glyph.gd")
 const CurtainBoss = preload("res://curtain_boss.gd")
+const BossGuide = preload("res://boss_guide.gd")
 const BossHealthBar = preload("res://boss_health_bar.gd")
 const EndlessRun = preload("res://endless_run.gd")
 const EndlessStarterArt = preload("res://endless_starter_art.gd")
@@ -81,6 +82,7 @@ const CHAPTER_GOALS := ["学会三件乐器，守住戏台灯火。", "过松径
 const REHEARSAL_CHART_SIZE := Vector2(1060, 280)
 const INSTRUMENT_ROW_Y := 728.0
 const FINALE_INSTRUMENT_ROW_Y := 166.0
+const ESCORT_FEEDBACK_ORDER := ["escort_checkpoint", "escort_guard", "escort_block", "escort_hurt"]
 
 enum Mode { ENDLESS, STORY }
 enum ChapterView { NONE, TRANSITION, TOWN, FINALE }
@@ -110,6 +112,8 @@ var chapter_view := ChapterView.NONE
 var chapter_suspended := false
 var chapter_audio: AudioStreamPlayer
 var escort_audio: AudioStreamPlayer
+var escort_hurt_audio: AudioStreamPlayer
+var escort_block_audio: AudioStreamPlayer
 var rehearsal: Rehearsal
 var boss: CurtainBoss
 var endless: EndlessRun
@@ -121,6 +125,7 @@ var boss_land: AudioStreamPlayer
 var boss_step: AudioStreamPlayer
 var boss_sweep: AudioStreamPlayer
 var boss_paper: AudioStreamPlayer
+var boss_mask_land: AudioStreamPlayer
 var rehearsal_audio := RehearsalAudio.new()
 var rehearsal_panel: RehearsalScore
 var _seal_paper := _atlas_piece(OPERA_UI, VERMILION_ART)
@@ -148,6 +153,9 @@ var _chapter_selection: Panel
 var _chapter_goal: Label
 var _chapter_cleared: Array[int] = []
 var _tea_demo_seen := false
+var _boss_guide_seen := false
+var _boss_guide_auto := false
+var _boss_guide_page := -1
 var _windowed_size := Vector2i(SIZE)
 var wave_heading: Label
 var wave_counter: Label
@@ -216,9 +224,15 @@ func _ready() -> void:
 	_load_endless_record()
 	font_main = load("res://assets/text.woff2") if ResourceLoader.exists("res://assets/text.woff2") else ThemeDB.fallback_font
 	font_title = load("res://assets/title.woff2") if ResourceLoader.exists("res://assets/title.woff2") else font_main
-	font_main.fallbacks = [preload("res://assets/rehearsal-guide-sans.ttf")]
+	font_main.fallbacks = [
+		preload("res://assets/rehearsal-guide-sans.ttf"),
+		preload("res://assets/boss-guide-sans.ttf"),
+	]
 	if font_title != font_main:
-		font_title.fallbacks = [preload("res://assets/rehearsal-guide-serif.ttf")]
+		font_title.fallbacks = [
+			preload("res://assets/rehearsal-guide-serif.ttf"),
+			preload("res://assets/boss-guide-serif.ttf"),
+		]
 	arena.position = STAGE_AT
 	arena.scale = Vector2.ONE * STAGE_SCALE
 	arena.model = model
@@ -438,6 +452,8 @@ func _build_audio() -> void:
 	lamp_audio = _clip("impact", -8.0, 2)
 	chapter_audio = _clip("chapter-transition", -3.0, 1)
 	escort_audio = _clip("wood-chain", -7.0, 1)
+	escort_hurt_audio = _clip("paper-hit", -4.0, 1)
+	escort_block_audio = _clip("endless-shield", -9.0, 1)
 	boss_snap = _clip("paper-beat", -2.0, 1)
 	boss_wipe = _clip("chapter-wing", -8.0, 1)
 	boss_drum = _clip("rehearsal-drum", -6.0, 2, &"Beat")
@@ -446,6 +462,8 @@ func _build_audio() -> void:
 	boss_step = _clip("boss-step", -15.0, 1)
 	boss_sweep = _clip("boss-sweep", -11.0, 1)
 	boss_paper = _clip("boss-paper", -12.0, 1)
+	boss_mask_land = _clip("boss-step", -18.0, 1)
+	boss_mask_land.pitch_scale = 1.22
 	boss_open_audio = _clip("boss-sleeve-open", -7.0, 1)
 	boss_guard_audio = _clip("boss-sleeve-block", -5.0, 1)
 	add_child(impact_audio)
@@ -480,14 +498,18 @@ func _drum_resume() -> void:
 	var delay := clampf(AudioServer.get_time_to_next_mix() + AudioServer.get_output_latency(), 0.0, 0.16)
 	drum.play(fposmod(model.phase + accumulator + delay, 15.0))
 
-func _stop_audio(keep_rehearsal := false) -> void:
+func _stop_audio(keep_rehearsal := false, keep_escort_contacts := false) -> void:
 	drum.stop()
 	chapter_audio.stop()
 	instrument_audio.stop()
 	if not keep_rehearsal:
 		rehearsal_audio.stop()
+	if not keep_escort_contacts:
+		for voice in [escort_hurt_audio, escort_block_audio]:
+			voice.stop()
+			voice.stream_paused = false
 	for player in [lamp_audio, escort_audio, boss_snap, boss_wipe,
-			boss_drum, boss_clapper, boss_land, boss_step, boss_sweep, boss_paper, boss_open_audio, boss_guard_audio]:
+			boss_drum, boss_clapper, boss_land, boss_step, boss_sweep, boss_paper, boss_mask_land, boss_open_audio, boss_guard_audio]:
 		player.stop()
 		player.stream_paused = false
 	impact_audio.stop()
@@ -560,6 +582,7 @@ func _load_story_progress() -> void:
 			if chapter in cleared:
 				_chapter_cleared.append(chapter)
 	_tea_demo_seen = 3 in _chapter_cleared or config.get_value("story", "tea_demo_seen", false) == true
+	_boss_guide_seen = config.get_value("story", "boss_guide_seen", false) == true
 
 func _record_story_clear() -> void:
 	if mode != Mode.STORY or model.state != Model.State.WON:
@@ -577,6 +600,7 @@ func _save_story_progress() -> void:
 	config.load(progress_path)
 	config.set_value("story", "cleared_chapters", _chapter_cleared)
 	config.set_value("story", "tea_demo_seen", _tea_demo_seen)
+	config.set_value("story", "boss_guide_seen", _boss_guide_seen)
 	if config.save(progress_path) != OK:
 		push_warning("Could not save the local story progress.")
 
@@ -643,6 +667,8 @@ func _new_round(instrument_index: int) -> void:
 func _reset_run(keep_transition := false, story_combat := false) -> void:
 	_choosing_starter = false
 	_branch_picker = -1
+	_boss_guide_auto = false
+	_boss_guide_page = -1
 	if not keep_transition:
 		_stop_audio()
 		if boss_finale.visible:
@@ -766,7 +792,8 @@ func _start_boss(confirm_after_reveal := false) -> void:
 	_reset_run(false, true)
 	mode = Mode.STORY
 	model.state = Model.State.FIGHT
-	boss = CurtainBoss.new(model, confirm_after_reveal)
+	_boss_guide_auto = not confirm_after_reveal and not _boss_guide_seen
+	boss = CurtainBoss.new(model, confirm_after_reveal or _boss_guide_auto)
 	model.position = boss.position
 	model.aim = boss.direction
 	arena.transform = Transform2D.IDENTITY
@@ -774,6 +801,27 @@ func _start_boss(confirm_after_reveal := false) -> void:
 	_begin_run()
 
 func _accept_boss_challenge() -> void:
+	if not _awaiting_boss_challenge() or _boss_guide_page >= 0 or _soundtrack_unfocused:
+		return
+	if not _boss_guide_seen:
+		_show_boss_guide_page(0)
+		return
+	_begin_boss_fight()
+
+func _show_boss_guide_page(page: int) -> void:
+	_boss_guide_page = page
+	_reset_clock()
+	_redraw_cover()
+
+func _finish_boss_guide() -> void:
+	if _boss_guide_page < 0 or not _awaiting_boss_challenge() or _soundtrack_unfocused:
+		return
+	_boss_guide_page = -1
+	_boss_guide_seen = true
+	_save_story_progress()
+	_begin_boss_fight()
+
+func _begin_boss_fight() -> void:
 	if boss == null or not boss.accept_challenge():
 		return
 	_reset_clock()
@@ -1029,6 +1077,8 @@ func _lose_focus() -> void:
 			chapter_audio.stream_paused = true
 	elif _live():
 		_pause()
+	elif arena.holds_escort_result():
+		_pause_escort_contacts(true)
 
 func _gain_focus() -> void:
 	_soundtrack_unfocused = false
@@ -1036,6 +1086,12 @@ func _gain_focus() -> void:
 	if chapter_view != ChapterView.NONE and chapter_suspended:
 		chapter_suspended = false
 		chapter_audio.stream_paused = false
+	elif arena.holds_escort_result():
+		_pause_escort_contacts(false)
+
+func _pause_escort_contacts(value: bool) -> void:
+	escort_hurt_audio.stream_paused = value
+	escort_block_audio.stream_paused = value
 
 func _pause() -> void:
 	if _awaiting_boss_challenge() or model.state not in [Model.State.PREPARE, Model.State.FIGHT]:
@@ -1045,8 +1101,11 @@ func _pause() -> void:
 	if boss != null:
 		instrument_audio.set_paused(paused)
 		for voice in [boss_snap, boss_wipe, lamp_audio, boss_drum, boss_clapper, boss_land,
-				boss_step, boss_sweep, boss_paper, boss_open_audio, boss_guard_audio]:
+				boss_step, boss_sweep, boss_paper, boss_mask_land, boss_open_audio, boss_guard_audio]:
 			voice.stream_paused = paused
+	elif model.escort != null:
+		_stop_audio(false, true)
+		_pause_escort_contacts(paused)
 	elif rehearsal == null:
 		_stop_audio()
 	else:
@@ -1112,7 +1171,10 @@ func _redraw_cover(focus_settings := false) -> void:
 		return
 	if _awaiting_boss_challenge():
 		cover.show()
-		_boss_challenge_cover()
+		if _boss_guide_page >= 0:
+			_boss_guide_cover()
+		else:
+			_boss_challenge_cover()
 		return
 	match starting_view:
 		Model.State.CHOOSE:
@@ -1436,6 +1498,37 @@ func _boss_challenge_cover() -> void:
 	var back := _menu_button(cover_copy, "返回主菜单", Rect2(112, 309, 140, 51), _return_menu)
 	_link_menu_focus([challenge, replay, back])
 	_focus_menu_button.call_deferred(challenge)
+
+func _boss_guide_cover() -> void:
+	var page := _boss_guide_page
+	var sheet := _paper_sheet(cover_copy, Rect2(25, 8, 910, 544))
+	sheet.draw.connect(BossGuide.draw_binding.bind(sheet))
+	_label(cover_copy, BossGuide.TITLES[page], Rect2(155, 29, 650, 62), 42, INK, true, true)
+	_label(cover_copy, "%d / %d" % [page + 1, BossGuide.TITLES.size()], Rect2(790, 43, 105, 25),
+		20, Color("#74533c"), true)
+	var board := BossGuide.new()
+	board.page = page
+	board.caption_font = font_main
+	board.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	board.position = Vector2(62, 102)
+	board.size = Vector2(836, 312)
+	cover_copy.add_child(board)
+	var last := page == BossGuide.TITLES.size() - 1
+	var instruction: String = BossGuide.INSTRUCTIONS[page]
+	if last:
+		instruction = instruction % preferences.key_label(4)
+	_label(cover_copy, instruction, Rect2(62, 426, 836, 51), 25, INK, true)
+	var skip := _menu_button(cover_copy, "跳过教学", Rect2(62, 486, 160, 47), _finish_boss_guide)
+	var actions: Array[Control] = [skip]
+	if page > 0:
+		var previous := _menu_button(cover_copy, "上一页", Rect2(551, 486, 148, 47),
+			_show_boss_guide_page.bind(page - 1))
+		actions.append(previous)
+	var next_action := _finish_boss_guide if last else _show_boss_guide_page.bind(page + 1)
+	var next := _menu_button(cover_copy, "开始挑战" if last else "下一页", Rect2(718, 486, 180, 47), next_action)
+	actions.append(next)
+	_link_menu_focus(actions)
+	_focus_menu_button.call_deferred(next)
 
 func _boss_result_cover() -> void:
 	var won := model.state == Model.State.WON
@@ -1820,9 +1913,11 @@ func _update_hud() -> void:
 	endless_experience.visible = endless != null
 	endless_area.visible = endless != null
 	lamp_label.text = "灯火  %d/3%s" % [model.lamps, "  ·  护灯" if model.shield else ""]
+	lamp_label.self_modulate = Color.WHITE
 	score_label.text = "分数  %04d" % model.score
 	if second:
 		lamp_label.text = "护符  %d/3%s" % [model.escort.charms, "  ·  护圈" if model.time < model.escort.shield_until else ""]
+		lamp_label.self_modulate = Color.WHITE.lerp(Color("#ff9c76"), arena.escort_hurt_strength())
 		score_label.text = "行程  %d%%" % floori(100.0 * model.escort.traveler.x / Escort.GATE)
 	lamp_label.visible = not _choosing_starter and not story_intro and not learning and not model.practicing
 	score_label.visible = lamp_label.visible
@@ -1975,7 +2070,8 @@ func _process(delta: float) -> void:
 	var ending_wave := starting_view != model.state and model.state in [Model.State.CHOOSE, Model.State.WON, Model.State.LOST]
 	if ending_wave and drum.playing:
 		drum.stop()
-	if was_live or (ending_wave and not showing_settings):
+	var waiting_for_focus := _soundtrack_unfocused and arena.holds_escort_result()
+	if was_live or (ending_wave and not showing_settings and not waiting_for_focus):
 		var landing := arena.update_effects(delta)
 		if not muted:
 			var events: Array[Dictionary] = []
@@ -1985,16 +2081,18 @@ func _process(delta: float) -> void:
 	if was_live:
 		if tutorial != null:
 			tutorial.observe(model)
+		var escort_cue := -1
 		for event in model.events:
 			arena.push_event(event)
-			if event.kind in ["escort_guard", "escort_block", "escort_hurt", "escort_checkpoint"]:
-				_escort_feedback(event.kind)
+			escort_cue = maxi(escort_cue, ESCORT_FEEDBACK_ORDER.find(event.kind))
 			if not muted:
 				if event.kind == "echo":
 					instrument_audio.play_bell_echo()
 				elif event.kind in ["lamp", "shield", "endless_hurt"] and model.time > last_lamp_audio + 0.10:
 					last_lamp_audio = model.time
 					lamp_audio.play()
+		if escort_cue >= 0:
+			_escort_feedback(ESCORT_FEEDBACK_ORDER[escort_cue])
 		model.events.clear()
 		if tutorial != null:
 			var previous_step := tutorial.step
@@ -2002,7 +2100,7 @@ func _process(delta: float) -> void:
 				_start_story_battle()
 			elif tutorial.step != previous_step:
 				feedback = ""
-	if model.state != starting_view and (not ending_wave or not arena.has_falling()):
+	if model.state != starting_view and (not ending_wave or not (arena.has_falling() or arena.holds_escort_result())):
 		_arena_state_changed()
 	arena.acting = _live()
 	meter_time = model.phase + (accumulator if endless == null or _live() else 0.0)
@@ -2036,6 +2134,9 @@ func _process_boss(delta: float) -> void:
 			arena.attack_pose = null
 	_play_boss_events()
 	if _awaiting_boss_challenge():
+		if _boss_guide_auto:
+			_boss_guide_auto = false
+			_boss_guide_page = 0
 		_reset_clock()
 		arena.boss_fraction = 0.0
 		_redraw_cover()
@@ -2083,6 +2184,8 @@ func _play_boss_events() -> void:
 					boss_paper.play()
 			CurtainBoss.Cue.LAND:
 				boss_land.play()
+			CurtainBoss.Cue.MASK_LAND:
+				boss_mask_land.play()
 			CurtainBoss.Cue.FOOTSTEP:
 				boss_step.pitch_scale = 0.94 if event.y == 0 else 1.06
 				boss_step.play()
@@ -2146,22 +2249,23 @@ func _play_rehearsal_notes(delta: float) -> void:
 	rehearsal.notes.clear()
 
 func _escort_feedback(kind: String) -> void:
+	var voice := escort_audio
 	match kind:
 		"escort_guard":
 			feedback = "护圈"
 			escort_audio.pitch_scale = 1.45
 		"escort_block":
 			feedback = "挡住"
-			escort_audio.pitch_scale = 1.23
+			voice = escort_block_audio
 		"escort_hurt":
 			feedback = "护符碎裂"
-			escort_audio.pitch_scale = 0.62
+			voice = escort_hurt_audio
 		"escort_checkpoint":
 			feedback = "已过桥"
 			escort_audio.pitch_scale = 1.63
 	feedback_end = model.time + 0.57
 	if not muted:
-		escort_audio.play()
+		voice.play()
 
 func _attack(direction: Vector2) -> void:
 	var late := clampf((Time.get_ticks_usec() - last_tick_usec) / 1000000.0, 0.0, 0.025)
@@ -2200,6 +2304,11 @@ func _input(event: InputEvent) -> void:
 				_advance_chapter_line()
 		get_viewport().set_input_as_handled()
 		return
+	if _boss_guide_page >= 0:
+		if _soundtrack_unfocused or (event is InputEventMouseButton and event.double_click) \
+				or (event is InputEventKey and event.physical_keycode == KEY_SPACE):
+			get_viewport().set_input_as_handled()
+			return
 	if _awaiting_boss_challenge() and event is InputEventKey and event.echo \
 			and event.physical_keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
 		get_viewport().set_input_as_handled()
@@ -2233,6 +2342,8 @@ func _input(event: InputEvent) -> void:
 				_return_menu()
 			elif _branch_picker >= 0:
 				_back_from_branch()
+			elif _boss_guide_page >= 0:
+				_finish_boss_guide()
 			elif _awaiting_boss_challenge():
 				_return_menu()
 			else:
