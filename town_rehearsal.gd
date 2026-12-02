@@ -4,7 +4,7 @@ const Model = preload("res://stage_model.gd")
 const Escort = preload("res://escort_run.gd")
 const Gate = preload("res://town_gate.gd")
 
-enum State { STREET, DEMO, RESPONSE, WALK_RESPONSE, COUNT_IN, OUTRO, BOW, WON }
+enum State { STREET, DEMO, RESPONSE, COUNT_IN, OUTRO, BOW, WON }
 enum Voice { PIPA, SUONA, BELLS, CLAPPER, DRUM, REST, OPEN, ECHO }
 enum Venue { TEA, INN, ALLEY, STONE_LAMP, STAGE }
 
@@ -34,12 +34,16 @@ const PITCHES := [
 ]
 const COUNT_IN_CUE := 5
 const OUTRO_CUE := 6
-const ECHO_SLOT := 1
+const ALLEY_OUTRO_SLOT := 2
+const REPRISE_BEATS := {
+	Venue.INN: {"pick": 7, "outro": 0},
+	Venue.ALLEY: {"pick": 1, "outro": ALLEY_OUTRO_SLOT},
+	Venue.STONE_LAMP: {"pick": 5, "outro": 5},
+}
 const PICKUP_BEATS := 4
 const BOW_TIME := 1.55
 const JOIN_RADIUS := 74.0
 const WALK_SPEED := 109.0
-const WALK_LEAD := 90.0
 
 var state := State.STREET
 var stop := Venue.TEA
@@ -67,7 +71,7 @@ var _trail: Array[Vector2] = []
 var _idle := 0.0
 var _next_beat := 0
 var _complete_at := INF
-var _alley_echo := Vector2i.ZERO
+var _reprise: Dictionary[int, Vector2i] = {}
 
 func _init(demo_seen := false) -> void:
 	tea_demo_seen = demo_seen
@@ -85,16 +89,7 @@ func destination() -> Vector2:
 	return VENUES[stop]
 
 func can_interact() -> bool:
-	return state == State.STREET and not is_walk_venue() and position.distance_to(destination()) <= JOIN_RADIUS
-
-func is_walk_venue() -> bool:
-	return stop in [Venue.ALLEY, Venue.STONE_LAMP]
-
-func street_marker() -> Vector2:
-	if is_walk_venue():
-		var start_x: float = VENUES[stop - 1].x + WALK_LEAD
-		return Vector2(start_x, street_y(start_x) + 24.0)
-	return destination()
+	return state == State.STREET and position.distance_to(destination()) <= JOIN_RADIUS
 
 func is_finale() -> bool:
 	return stop == Venue.STAGE
@@ -107,14 +102,14 @@ func curtain_handoff() -> float:
 func chart() -> Array:
 	return CHARTS[stop]
 
-func is_playing() -> bool:
-	return is_playing_on_spot() or state == State.WALK_RESPONSE
+func outro_note(slot: int) -> Vector2i:
+	return _reprise.get(slot, Vector2i(-1, 0))
 
-func is_playing_on_spot() -> bool:
+func is_playing() -> bool:
 	return state in [State.DEMO, State.RESPONSE, State.COUNT_IN, State.OUTRO]
 
 func accepts_notes() -> bool:
-	return state in [State.RESPONSE, State.WALK_RESPONSE]
+	return state == State.RESPONSE
 
 static func beat_slot(sample: float, length: int) -> int:
 	var beat := roundi(sample / Model.BEAT)
@@ -182,18 +177,13 @@ func tick(dt: float, movement: Vector2) -> void:
 	time += dt
 	if state == State.STREET:
 		_walk(dt, movement)
-		if is_walk_venue() and position.x >= street_marker().x:
-			_start_phrase(State.WALK_RESPONSE)
 	elif state == State.BOW:
 		clock += dt
 		bow = sin(PI * clampf(clock / BOW_TIME, 0.0, 1.0))
 		if clock >= BOW_TIME:
 			state = State.WON
 	elif is_playing():
-		if state == State.WALK_RESPONSE:
-			_walk(dt, movement)
-		else:
-			_arrange(dt)
+		_arrange(dt)
 		clock += dt
 		if accepts_notes() and clock >= _complete_at:
 			_finish_response()
@@ -229,10 +219,12 @@ func _tick_beat() -> void:
 		notes.append(Vector2i(Voice.CLAPPER, 0))
 	elif voice == Voice.CLAPPER or voice == Voice.DRUM:
 		notes.append(Vector2i(voice, 0))
-	elif voice == Voice.ECHO:
-		notes.append(_alley_echo)
 	elif voice == Voice.OPEN and state == State.OUTRO:
 		notes.append(Vector2i(picks[slot], PITCHES[stop][slot]))
+	if voice == Voice.ECHO or state == State.OUTRO:
+		var reprise := outro_note(ALLEY_OUTRO_SLOT if voice == Voice.ECHO else slot)
+		if reprise.x >= 0:
+			notes.append(reprise)
 	if state == State.OUTRO and slot == beats.size() - 1:
 		lanterns = 8
 	_next_beat += 1
@@ -246,17 +238,17 @@ func _finish_response() -> void:
 	if is_finale():
 		_enter_section(State.OUTRO, roundi(_complete_at / Model.BEAT))
 		return
-	if stop == Venue.ALLEY:
-		_alley_echo = Vector2i(picks[ECHO_SLOT], PITCHES[Venue.ALLEY][ECHO_SLOT])
-	var on_the_road := state == State.WALK_RESPONSE
+	if REPRISE_BEATS.has(stop):
+		var cue: Dictionary = REPRISE_BEATS[stop]
+		var slot: int = cue.pick
+		_reprise[cue.outro] = Vector2i(picks[slot], PITCHES[stop][slot])
 	var previous := stop
 	stop = (stop + 1) as Venue
 	state = State.STREET
 	picks.clear()
 	if previous == Venue.INN:
 		recruited = true
-	if not on_the_road:
-		_reset_trail()
+	_reset_trail()
 
 func _feedback(line: String) -> void:
 	message = line

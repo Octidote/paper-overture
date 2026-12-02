@@ -79,7 +79,6 @@ const CHAPTER_INSCRIPTIONS := [
 const CHAPTER_GOALS := ["学会三件乐器，守住戏台灯火。", "过松径与溪桥，护送旅人进镇。",
 	"接齐五站的空拍，完成灯棚合奏。", "躲过水袖和飞纸，用音浪击中破绽。"]
 const REHEARSAL_CHART_SIZE := Vector2(1060, 280)
-const WALK_CHART_SIZE := Vector2(610, 120)
 const INSTRUMENT_ROW_Y := 728.0
 const FINALE_INSTRUMENT_ROW_Y := 166.0
 
@@ -1860,9 +1859,6 @@ func _update_hud() -> void:
 		var nearby := rehearsal.can_interact()
 		lesson_heading.text = venue if nearby else "下一演奏点"
 		lesson_instruction.text = "左键开始演奏" if nearby else venue
-		if rehearsal.is_walk_venue():
-			lesson_heading.text = venue
-			lesson_instruction.text = "往前走，起拍跟奏"
 	_update_rehearsal_ui(live and third)
 	arena.show_practice_marker = live and learning and tutorial.step == Tutorial.Step.MOVE
 	var finale := third and rehearsal.is_finale() and not streets
@@ -1898,10 +1894,6 @@ func _update_hud() -> void:
 
 func _update_rehearsal_ui(active: bool) -> void:
 	if active and rehearsal.is_playing():
-		var chart_size := WALK_CHART_SIZE if rehearsal.state == Rehearsal.State.WALK_RESPONSE else REHEARSAL_CHART_SIZE
-		rehearsal_panel.size = chart_size
-		rehearsal_panel.position = Vector2((SIZE.x - chart_size.x) * 0.5,
-			94.0 if rehearsal.state == Rehearsal.State.WALK_RESPONSE else (SIZE.y - chart_size.y) * 0.5)
 		rehearsal_panel.present(rehearsal, accumulator, preferences.key_label(4))
 	else:
 		rehearsal_panel.hide()

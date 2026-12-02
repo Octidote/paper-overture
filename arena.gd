@@ -117,7 +117,7 @@ func follow_traveler(delta := 0.0) -> void:
 	else:
 		var on_stage := rehearsal.is_finale() and rehearsal.state != Rehearsal.State.STREET
 		var center := rehearsal.position + Vector2(-85 if on_stage else 116, 0)
-		var playing := rehearsal.is_playing_on_spot()
+		var playing := rehearsal.is_playing()
 		if playing:
 			var subject_y := rehearsal.destination().y if on_stage else rehearsal.position.y
 			var screen_y := REHEARSAL_STAGE_Y if on_stage else REHEARSAL_FOOT_Y
@@ -491,7 +491,7 @@ func _draw_escort_actor(actor: Dictionary, escort: Escort) -> void:
 
 func _draw_rehearsal() -> void:
 	_forest.paint(rehearsal.time, _town_street)
-	if rehearsal.is_playing_on_spot():
+	if rehearsal.is_playing():
 		draw_rect(Rect2(Vector2.ZERO, Vector2(TownStreet.FRAME)), Color("#0a090b3a"))
 	_rehearsal_art.paint(rehearsal)
 	var actors: Array[Dictionary] = [{"foot": model.position, "kind": -1},
@@ -508,12 +508,11 @@ func _draw_rehearsal_actor(actor: Dictionary) -> void:
 	if index < 0:
 		_draw_player()
 		return
-	var marching := rehearsal.state == Rehearsal.State.WALK_RESPONSE
-	var playing := rehearsal.state != Rehearsal.State.STREET and not marching
+	var playing := rehearsal.state != Rehearsal.State.STREET
 	var stride := sin(rehearsal.time * 15.4 + index) if rehearsal.companion_moving[index] else 0.0
 	var strike := 1.0 - smoothstep(0.0, 0.23, rehearsal.time - _rehearsal_hits[index])
 	if index == 0:
-		_forest.rehearsal_wayfarer(actor.foot, stride, playing, strike, rehearsal.bow, rehearsal.faces[index], marching)
+		_forest.rehearsal_wayfarer(actor.foot, stride, playing, strike, rehearsal.bow, rehearsal.faces[index])
 	else:
 		_rehearsal_art.drummer(actor.foot, stride, strike, rehearsal.bow, rehearsal.faces[index], playing or not rehearsal.recruited)
 

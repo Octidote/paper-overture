@@ -761,7 +761,7 @@ func _companions(run: Run) -> void:
 	if run.fighting():
 		var beat_age := fposmod(run.time, Model.BEAT)
 		strike = 1.0 - smoothstep(0.0, 0.17, beat_age)
-	traveler.rehearsal_wayfarer(paper_people.to_world(traveler_seat), 0.0, true, strike, 0.0, 1.0, false)
+	traveler.rehearsal_wayfarer(paper_people.to_world(traveler_seat), 0.0, true, strike, 0.0, 1.0)
 	drummer.drummer(paper_people.to_world(drummer_seat), 0.0, strike, 0.0, -1.0, true)
 
 func _lantern(at: Vector2, scale: float, lit: bool, time: float, cord := 42.0) -> void:
