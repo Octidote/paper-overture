@@ -7,22 +7,32 @@ const Scene = preload("res://stage.tscn")
 const Audio = preload("res://impact_audio.gd")
 
 var failures := 0
+var capture_dir := "res://build"
 
 func _initialize() -> void:
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("--capture-dir="):
+			capture_dir = argument.trim_prefix("--capture-dir=")
 	call_deferred("_verify")
 
 func _verify() -> void:
-	_schedule()
-	_chain_damage()
-	_shields()
-	_badgers()
-	for instrument in range(3):
-		_lantern_clear(instrument)
-		_survival_route(instrument)
-	if "--capture" in OS.get_cmdline_user_args():
+	var args := OS.get_cmdline_user_args()
+	var capture_only := "--capture-map" in args
+	if not capture_only:
+		_schedule()
+		_chain_damage()
+		_shields()
+		_badgers()
+		for instrument in range(3):
+			_lantern_clear(instrument)
+			_survival_route(instrument)
+	if capture_only or "--capture" in args:
 		await _capture()
 	if failures == 0:
-		print("PASS endless tides: schedule, six enemy types, collision damage, 3 clears and 3 normal five-minute routes")
+		if capture_only:
+			print("PASS endless tides map capture: town, mixed crowd and lantern burst")
+		else:
+			print("PASS endless tides: schedule, six enemy types, collision damage, 3 clears and 3 normal five-minute routes")
 	quit(0 if failures == 0 else 1)
 
 func _isolated(instrument := 1) -> Run:
@@ -268,6 +278,8 @@ func _capture() -> void:
 	run._spawn_at = INF
 	run.survival = 210.0
 	var origin := run.position
+	stage._process(0.0)
+	await _frame("town-quiet")
 	var lantern := run.spawn(origin + Vector2(165, -125), Run.Kind.LANTERN) as Run.PaperEnemy
 	for offset in [Vector2(240, -82), Vector2(230, -163)]:
 		run.spawn(origin + offset, Run.Kind.SHIELD)
@@ -275,6 +287,11 @@ func _capture() -> void:
 	for offset in [Vector2(276, -130), Vector2(280, -75), Vector2(278, -147), Vector2(303, -99),
 			Vector2(50, -126), Vector2(103, 138), Vector2(-37, 110), Vector2(81, -214)]:
 		run.spawn(origin + offset, Run.Kind.PAPER)
+	for index in range(36):
+		var radial := Vector2.from_angle(index * 2.39996)
+		run.spawn(origin + radial * (212.0 + index * 6.8), index % 3)
+		if index % 4 == 0:
+			run._drop(origin + radial.rotated(0.12) * (233.0 + index * 6.8), 1 + index % 3)
 	run.tick(Model.STEP)
 	lantern.fuse_at = run.time + Run.LANTERN_FUSE * 0.53
 	stage._process(0.0)
@@ -283,18 +300,98 @@ func _capture() -> void:
 	stage._process(0.10)
 	stage._process(0.10)
 	_check(stage.impact_audio._break.stream == Audio.BREAK_CUES["endless_lantern_burst"], "The lantern burst selects the prominent impact sound")
+	await _frame("lantern-core")
 	stage._process(0.065)
 	await _frame("burst")
+	stage._process(0.075)
+	await _frame("shield-split")
+	await _capture_chain(stage, run)
+	await _capture_silhouettes(stage, run)
 	stage._toggle_sound()
 	_check(not stage.impact_audio._threat.playing and not stage.impact_audio._break.playing, "Muting stops the new cues")
+	stage._stop_audio()
+	stage.soundtrack.stop()
+	await create_timer(0.25).timeout
 	stage.free()
+	await process_frame
+
+func _capture_chain(stage: Stage, run: Run) -> void:
+	run.monsters.clear()
+	run.drops.clear()
+	run.shots.clear()
+	run.active_badger = null
+	stage.arena.clear_effects()
+	var leader := run.spawn(run.position + Vector2(83, 72), Run.Kind.PAPER)
+	var first := run.spawn(leader.position + Vector2(27, 0), Run.Kind.PAPER)
+	var shot := run.cast(Vector2.RIGHT)
+	run.shots.clear()
+	run._push(leader, Vector2.RIGHT, 560.0, shot.chain, Color.WHITE, shot)
+	run._resolve_chain_hits()
+	stage._process(0.0)
+	_check(stage.arena._chain_contacts.size() == 1, "One resolved collision leaves one contact effect")
+	stage._process(0.025)
+	run.spawn(first.position + Vector2(26, 4), Run.Kind.PAPER)
+	run._resolve_chain_hits()
+	stage._process(0.0)
+	_check(stage.arena._chain_contacts.size() == 2, "Both contacts remain visible in a two-hit chain")
+	var labels := stage.arena.effects.filter(func(effect: Dictionary) -> bool: return effect.kind == "chain")
+	_check(labels.size() == 1 and labels[0].count == 2, "A chain uses only its latest count label")
+	await _frame("chain")
+	if stage.arena._chain_contacts.size() != 2:
+		return
+	var contact := stage.arena._chain_contacts[0]
+	var age: float = contact.age
+	stage._pause()
+	stage._process(0.10)
+	_check(contact.age == age, "Pausing freezes collision paper")
+	stage._pause()
+	stage._lose_focus()
+	stage._process(0.10)
+	_check(contact.age == age, "Focus loss freezes collision paper")
+	stage._gain_focus()
+	stage._pause()
+	run.state = Model.State.CHOOSE
+	stage._process(0.0)
+	stage._process(0.10)
+	_check(contact.age == age, "The upgrade screen keeps collision paper frozen")
+	run.state = Model.State.FIGHT
+	stage._process(0.05)
+	_check(contact.age > age, "Collision paper continues from the frozen frame")
+
+func _capture_silhouettes(stage: Stage, run: Run) -> void:
+	run.monsters.clear()
+	run.drops.clear()
+	run.shots.clear()
+	run.active_badger = null
+	stage.arena.clear_effects()
+	for kind in range(Run.Kind.size()):
+		var at := Run.START + Vector2(-303 + kind * 151, 37)
+		var enemy := run.spawn(at, kind) as Run.PaperEnemy
+		enemy.facing = Vector2.RIGHT
+		if kind < Run.Kind.LANTERN:
+			continue
+		var changed := run.spawn(at + Vector2(0, 120), kind) as Run.PaperEnemy
+		changed.facing = Vector2.RIGHT
+		match kind:
+			Run.Kind.LANTERN:
+				changed.fuse_at = run.time + Run.LANTERN_FUSE * 0.45
+			Run.Kind.SHIELD:
+				changed.shield_intact = false
+			Run.Kind.BADGER:
+				changed.rush = Run.Rush.WARN
+				var charging := run.spawn(at + Vector2(0, 240), kind) as Run.PaperEnemy
+				charging.facing = Vector2.RIGHT
+				charging.rush = Run.Rush.CHARGE
+	stage._process(0.0)
+	await _frame("silhouettes")
 
 func _frame(label: String) -> void:
 	await process_frame
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
 	var shot := root.get_texture().get_image()
-	_check(shot.save_jpg("res://build/tides-%dx%d-%s.jpg" % [shot.get_width(), shot.get_height(), label], 0.93) == OK,
+	var path := capture_dir.path_join("tides-%dx%d-%s.jpg" % [shot.get_width(), shot.get_height(), label])
+	_check(shot.save_jpg(path, 0.93) == OK,
 		"Capture " + label)
 
 func _event_count(run: Run, kind: String) -> int:

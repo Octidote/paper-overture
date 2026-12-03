@@ -14,6 +14,7 @@ const CurtainBoss = preload("res://curtain_boss.gd")
 const CurtainBossArt = preload("res://curtain_boss_art.gd")
 const EndlessRun = preload("res://endless_run.gd")
 const EndlessMap = preload("res://endless_map.gd")
+const EndlessImpactArt = preload("res://endless_impact_art.gd")
 const PaperEnemies = preload("res://paper_enemies.gd")
 const REHEARSAL_FOOT_Y := 638.0
 const REHEARSAL_STAGE_Y := 702.0
@@ -21,6 +22,10 @@ const GOLD := Color("#f9cf89")
 const ATTACK_POSE_TIME := 0.21
 const REACTION_TIME := 0.12
 const LANDING_TIME := 0.22
+const MASK_LIFT := Vector2(0, 11)
+const LANTERN_GLASS_SCALE := Vector2(0.83, 0.83)
+const LANTERN_CORE := [Vector2(0, -13), Vector2(6, -1), Vector2(0, 9), Vector2(-6, -1)]
+const MAX_CHAIN_CONTACTS := 18
 const CHEST = preload("res://assets/chest-stage.jpg")
 const PAPER_SHEET = preload("res://assets/chest-scenery.png")
 const PAPER_HILLS := Rect2(493, 177, 503, 199)
@@ -55,9 +60,11 @@ var boss_fraction := 0.0
 var _boss_art: CurtainBossArt
 var endless: EndlessRun
 var _endless_map: EndlessMap
+var _endless_impacts := EndlessImpactArt.new(self)
 var attack_pose: Model.Shot
 var ui_font: Font
 var effects: Array[Dictionary] = []
+var _chain_contacts: Array[Dictionary] = []
 var _hit_reactions: Dictionary[int, Dictionary] = {}
 var _escort_hurt: Dictionary = {}
 var _step_phase := 0.0
@@ -169,6 +176,10 @@ func push_event(event: Dictionary) -> void:
 	if event.kind in ["echo", "endless_tide", "endless_charge_warn"]:
 		return
 	if event.kind == "chain":
+		if endless != null and event.has("direction"):
+			if _chain_contacts.size() >= MAX_CHAIN_CONTACTS:
+				_chain_contacts.pop_front()
+			_chain_contacts.append({"position": event.position, "direction": event.direction, "age": 0.0})
 		for index in range(effects.size() - 1, -1, -1):
 			if effects[index].kind == "chain" and effects[index].chain == event.chain:
 				effects.remove_at(index)
@@ -179,6 +190,13 @@ func push_event(event: Dictionary) -> void:
 		_escort_hurt = event
 	event.age = 0.0
 	event.limit = 0.60 if event.kind in ["out", "chain", "shield", "lamp", "endless_lantern_burst"] else 0.32
+	if endless != null:
+		match event.kind:
+			"endless_shield_break":
+				event.limit = EndlessImpactArt.SHIELD_TIME
+			"endless_lantern_burst":
+				event.limit = EndlessImpactArt.LANTERN_TIME
+				event.age = maxf(0.0, model.time - float(event.time))
 	if effects.size() >= 100:
 		effects.pop_front()
 	effects.append(event)
@@ -193,6 +211,7 @@ func holds_escort_result() -> bool:
 
 func clear_effects() -> void:
 	effects.clear()
+	_chain_contacts.clear()
 	_hit_reactions.clear()
 	_escort_hurt = {}
 	_step_phase = 0.0
@@ -216,11 +235,19 @@ func update_effects(delta: float) -> float:
 	for index in range(effects.size() - 1, -1, -1):
 		var effect := effects[index]
 		var previous_age: float = effect.age
-		effect.age += delta
+		if endless != null and effect.kind == "endless_lantern_burst":
+			effect.age = maxf(0.0, model.time - float(effect.time))
+		else:
+			effect.age += delta
 		if effect.kind == "out" and previous_age < LANDING_TIME and effect.age >= LANDING_TIME:
 			landing = maxf(landing, 1.0 if effect.enemy == 2 else 0.45 if effect.enemy == 1 else 0.67)
 		if effect.age >= effect.limit:
 			effects.remove_at(index)
+	for index in range(_chain_contacts.size() - 1, -1, -1):
+		var contact := _chain_contacts[index]
+		contact.age += delta
+		if contact.age >= EndlessImpactArt.CHAIN_TIME:
+			_chain_contacts.remove_at(index)
 	return landing
 
 func has_falling() -> bool:
@@ -414,11 +441,15 @@ func _draw_escort() -> void:
 	_draw_play_prompt(projection.to_screen(escort.traveler) - Vector2(0, 145))
 
 func _draw_endless() -> void:
-	_endless_map.paint()
+	_endless_map.paint(endless.time)
 	_draw_endless_mark()
 	var view := _endless_map.visible
 	var crowded := model.monsters.size() >= 24 or model.shots.filter(
 		func(shot: Model.Shot) -> bool: return not shot.lantern_burst and shot.is_propagating()).size() >= 5
+	var burst_view := view.grow(PaperEnemies.LANTERN_RADIUS + 22.0)
+	for effect in effects:
+		if effect.kind == "endless_lantern_burst" and burst_view.has_point(effect.position):
+			_endless_impacts.lantern_ground(projection, effect.position, effect.age, crowded)
 	var subjects := PackedVector2Array([model.position])
 	for drop in endless.drops:
 		if not view.grow(30.0).has_point(drop.position):
@@ -447,8 +478,13 @@ func _draw_endless() -> void:
 			subjects.append(monster.position)
 			actors.append({"foot": monster.position, "kind": "monster", "unit": monster})
 	_draw_depth_group(actors, _draw_endless_actor.bind(subjects))
+	var effect_view := view.grow(110.0)
+	for contact in _chain_contacts:
+		if effect_view.has_point(contact.position):
+			_endless_impacts.chain_contact(projection, contact.position, contact.direction, contact.age, crowded)
 	for effect in effects:
-		if view.grow(110.0).has_point(effect.position):
+		var visible := burst_view if effect.kind == "endless_lantern_burst" else effect_view
+		if visible.has_point(effect.position):
 			_draw_effect(effect, crowded)
 	_draw_endless_edges(view)
 	_draw_play_prompt(projection.to_screen(model.position) - Vector2(0, 86))
@@ -511,7 +547,7 @@ func _draw_endless_actor(actor: Dictionary, subjects: PackedVector2Array) -> voi
 	match actor.kind:
 		"player": _draw_player()
 		"monster": _draw_monster(actor.unit, actor.unit if actor.unit.kind >= PaperEnemies.Kind.LANTERN else null)
-		"prop": _endless_map.paint_prop(actor, subjects, model.time)
+		"prop": _endless_map.paint_prop(actor, subjects)
 
 func _draw_endless_edges(view: Rect2) -> void:
 	var rim := Rect2(58, 117, 1134, 575)
@@ -653,7 +689,7 @@ func _draw_monster(monster: Model.Monster, special = null) -> void:
 	var at := projection.to_screen(monster.position)
 	draw_set_transform(at, 0, Vector2(1.0, 0.44) * scale_factor)
 	draw_circle(Vector2.ZERO, 16.0, Color("#080f0bb9"))
-	var anchor := at - Vector2(0, 11) * scale_factor
+	var anchor := at - MASK_LIFT * scale_factor
 	var reaction := _hit_reactions.get(monster.id, {}) as Dictionary
 	var mask_transform := Transform2D(tilt, Vector2.ONE * scale_factor, 0, anchor)
 	var flash := 0.0
@@ -687,20 +723,18 @@ func _draw_paper_enemy(enemy: Model.Monster, special, foot: Vector2, anchor: Vec
 				var pulse := 1.0 - clampf((special.fuse_at - model.time) / PaperEnemies.LANTERN_FUSE, 0.0, 1.0)
 				draw_circle(Vector2(0, -4), 25.0 + pulse * 9.0, Color("#ef964c69"), true, -1.0, true)
 			paper(Color("#4a261f"), shell)
-			draw_set_transform(anchor, 0.0, Vector2.ONE * 0.83)
+			draw_set_transform(anchor, 0.0, LANTERN_GLASS_SCALE)
 			paper(glass.lerp(rim, flash), shell)
 			draw_line(Vector2(-12, -15), Vector2(-12, 13), Color("#6f3629"), 2.4, true)
 			draw_line(Vector2(12, -15), Vector2(12, 13), Color("#6f3629"), 2.4, true)
-			paper(Color("#fff2aa") if lit else Color("#e6b271"), [Vector2(0, -13), Vector2(6, -1),
-				Vector2(0, 9), Vector2(-6, -1)])
+			paper(Color("#fff2aa") if lit else Color("#e6b271"), LANTERN_CORE)
 			draw_line(Vector2(-4, 18), Vector2(-4, 25), Color("#8d422d"), 2.0)
 			draw_line(Vector2(4, 18), Vector2(4, 25), Color("#8d422d"), 2.0)
 		PaperEnemies.Kind.SHIELD:
 			_draw_mask(2, flash, 1.0, rim)
 			if special.shield_intact:
 				var direction := foot.direction_to(projection.to_screen(enemy.position + Vector2(special.facing) * 26.0))
-				var plate := foot + direction * 17.0 - Vector2(0, 10)
-				draw_set_transform(plate, direction.x * 0.21)
+				draw_set_transform_matrix(_shield_pose(foot, direction))
 				paper(Color("#173327"), [Vector2(-17, -17), Vector2(17, -17), Vector2(20, 13),
 					Vector2(0, 23), Vector2(-20, 13)])
 				paper(Color("#639072"), [Vector2(-13, -13), Vector2(13, -13), Vector2(16, 11),
@@ -714,6 +748,9 @@ func _draw_paper_enemy(enemy: Model.Monster, special, foot: Vector2, anchor: Vec
 			var scale := Vector2(1.06, 0.65) if crouch else Vector2(1.18, 0.82) if racing else Vector2.ONE
 			draw_set_transform(anchor, direction.angle(), scale)
 			ForestArt.draw_badger(self, crouch or racing, enemy.stun > 0.0)
+
+static func _shield_pose(foot: Vector2, screen_facing: Vector2) -> Transform2D:
+	return Transform2D(screen_facing.x * 0.21, foot + screen_facing * 17.0 - Vector2(0, 10))
 
 static func _paper_bend(age: float) -> float:
 	var squash := 1.0 - smoothstep(0.009, 0.033, age)
@@ -912,11 +949,20 @@ func _draw_effect(effect: Dictionary, crowded := false) -> void:
 	var tint := Color(GOLD, 0.9 * (1.0 - fraction))
 	match effect.kind:
 		"endless_lantern_burst":
-			_draw_lantern_burst(world, fraction)
+			if endless != null:
+				var glass_at := at - MASK_LIFT * projection.scale_at(world)
+				var core := glass_at + (LANTERN_CORE[0] + LANTERN_CORE[2]) * 0.5 * LANTERN_GLASS_SCALE
+				_endless_impacts.lantern_debris(projection, world, core, effect.age, crowded)
+			else:
+				_draw_lantern_burst(world, fraction)
 		"endless_lantern_lit":
 			arc_ring(at - Vector2(0, 12), 12.0 + 19.0 * fraction, Color(1.0, 0.66, 0.24, 1.0 - fraction), 2.5)
 		"endless_shield_break", "endless_charge_stop":
 			var heading: Vector2 = effect.direction
+			if endless != null and effect.kind == "endless_shield_break":
+				var facing := at.direction_to(projection.to_screen(world + heading * 26.0))
+				_endless_impacts.shield_break(_shield_pose(at, facing), facing, effect.age, crowded)
+				return
 			var visual := at.direction_to(projection.to_screen(world + heading * 20.0))
 			var pigment := Color("#a6d7ad") if effect.kind == "endless_shield_break" else Color("#f6a16b")
 			_draw_torn_paper(at, visual, fraction, pigment, true, true, 11)

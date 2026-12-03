@@ -7,8 +7,12 @@ const MapArt = preload("res://endless_map.gd")
 const Scene = preload("res://stage.tscn")
 var failures := 0
 var capture := "--capture" in OS.get_cmdline_user_args()
+var capture_dir := "res://build"
 
 func _initialize() -> void:
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("--capture-dir="):
+			capture_dir = argument.trim_prefix("--capture-dir=")
 	call_deferred("_verify")
 
 func _verify() -> void:
@@ -136,6 +140,8 @@ func _verify() -> void:
 	_walk_to(stage, Run.FOREST)
 	_check(stage.endless_area.text == "松径", "Camera reaches the forest route")
 	await _frame("forest")
+	if capture:
+		await _capture_crowd(stage, run, "forest-crowd")
 	_walk_to(stage, Run.THEATRE)
 	_check(stage.endless_area.text == "野外戏台", "Camera reaches the open-air theatre")
 	await _frame("theatre")
@@ -174,11 +180,65 @@ func _verify() -> void:
 	var reopened := _new_stage(path)
 	_check(reopened.best_survival == best and best > 0 and reopened.best_endless_clears == run.clears,
 		"The same best run is loaded after recreating the title")
+	await _verify_upgrade_cards(reopened)
 	reopened.free()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	if failures == 0:
 		print("PASS endless: three districts, manual attack and swapping, upgrades, contact, caps and save.")
 	quit(1 if failures else 0)
+
+func _verify_upgrade_cards(stage: Stage) -> void:
+	stage._open_endless_picker()
+	stage._new_round(1)
+	stage.preferences.keys[5] = KEY_F
+	var run := stage.endless
+	run.begin(false)
+	run.unlocked = PackedByteArray([1, 1, 1])
+	var keys := [KEY_F, KEY_2, KEY_3]
+	for index in range(3):
+		_show_upgrade(stage)
+		await process_frame
+		var upgrade := stage.cover_copy.get_node("EndlessUpgrade%d" % index) as Button
+		if index == 0:
+			var point := upgrade.get_global_transform_with_canvas() * (upgrade.size * 0.5)
+			var motion := InputEventMouseMotion.new()
+			motion.position = point
+			motion.global_position = point
+			motion.relative = Vector2(-20, 4)
+			root.push_input(motion, true)
+			await process_frame
+			_check(upgrade.has_focus(), "The paper rim follows the hovered upgrade")
+		_key(keys[index])
+		await process_frame
+		_check(stage._branch_picker == index and run.ranks[index] == 0, "The instrument shortcut still opens its two branches")
+		var second := stage.cover_copy.get_node("EndlessBranch1") as Button
+		for card in [stage.cover_copy.get_node("EndlessBranch0"), second]:
+			for line in card.get_children():
+				if line is Label:
+					_check(line.get_visible_line_count() == line.get_line_count()
+						and Rect2(Vector2.ZERO, card.size).encloses(line.get_rect()), "Each branch description fits on its paper")
+		_key(KEY_RIGHT)
+		_check(second.has_focus(), "The same paper rim follows keyboard choice")
+		await _frame("branch-%d" % index)
+		_key(KEY_ENTER)
+		_check(run.branches[index] == 1 and run.ranks[index] == 1, "Confirming commits the indicated branch")
+	_show_upgrade(stage)
+	await _frame("second-rank")
+	for index in range(3):
+		if index != 0:
+			_show_upgrade(stage)
+		_click(stage.cover_copy.get_node("EndlessUpgrade%d" % index))
+		_check(run.ranks[index] == 2, "Clicking a rank card upgrades its existing branch")
+	_show_upgrade(stage)
+	await _frame("general")
+	_key(KEY_F)
+	_check(run.state == Model.State.FIGHT and is_equal_approx(run.damage_scale, 1.10),
+		"The first universal card remains selectable on the instrument shortcut")
+
+func _show_upgrade(stage: Stage) -> void:
+	stage.endless.experience = stage.endless.needed()
+	stage.endless.state = Model.State.CHOOSE
+	stage._arena_state_changed()
 
 func _pressure() -> void:
 	var run := Run.new()
@@ -220,6 +280,12 @@ func _walk_to(stage: Stage, destination: Vector2) -> void:
 		"The map and aim follow a walked route without changing world position")
 
 func _capture_map_pressure(stage: Stage, run: Run) -> void:
+	await _capture_crowd(stage, run, "crowd")
+	_walk_to(stage, Vector2(3310, 23))
+	await _frame("mist-edge")
+	_walk_to(stage, Run.THEATRE)
+
+func _capture_crowd(stage: Stage, run: Run, label: String) -> void:
 	var center := run.position
 	for index in range(48):
 		var angle := index * 2.39996
@@ -232,13 +298,10 @@ func _capture_map_pressure(stage: Stage, run: Run) -> void:
 	stage._reset_clock()
 	stage._attack(Vector2(0.62, -0.78))
 	stage._process(0.095)
-	await _frame("crowd")
+	await _frame(label)
 	run.monsters.clear()
 	run.drops.clear()
 	run.shots.clear()
-	_walk_to(stage, Vector2(3310, 23))
-	await _frame("mist-edge")
-	_walk_to(stage, Run.THEATRE)
 
 func _capacity() -> void:
 	var run := Run.new()
@@ -424,7 +487,7 @@ func _frame(label: String) -> void:
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
 	var image := root.get_texture().get_image()
-	var path := "res://build/endless-%dx%d-%s.jpg" % [image.get_width(), image.get_height(), label]
+	var path := capture_dir.path_join("endless-%dx%d-%s.jpg" % [image.get_width(), image.get_height(), label])
 	_check(image.save_jpg(path, 0.93) == OK, "Capture " + label)
 
 func _check(valid: bool, detail: String) -> void:

@@ -406,7 +406,8 @@ func _resolve_chain_hits() -> void:
 				or other.velocity.length() > speed * 0.72
 			):
 				continue
-			if not _push(other, leader.velocity + offset * 5.0, speed * leader.chain.transfer, leader.chain, Color("#ffe5a4")):
+			var direction := leader.velocity + offset * 5.0
+			if not _push(other, direction, speed * leader.chain.transfer, leader.chain, Color("#ffe5a4")):
 				leader.chain.contacts[other.id] = true
 				continue
 			leader.chain.contacts[leader.id] = true
@@ -415,7 +416,8 @@ func _resolve_chain_hits() -> void:
 			best_chain = maxi(best_chain, leader.chain.count)
 			score += 5
 			leader.velocity *= 0.78
-			events.append({"kind": "chain", "position": other.position, "count": leader.chain.count, "chain": leader.chain})
+			events.append({"kind": "chain", "position": other.position, "direction": direction.normalized(),
+				"count": leader.chain.count, "chain": leader.chain})
 
 func tick(dt: float, move := Vector2.ZERO) -> void:
 	if state != State.FIGHT and state != State.PREPARE:

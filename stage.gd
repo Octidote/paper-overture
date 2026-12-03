@@ -26,6 +26,7 @@ const BossGuide = preload("res://boss_guide.gd")
 const BossHealthBar = preload("res://boss_health_bar.gd")
 const EndlessRun = preload("res://endless_run.gd")
 const EndlessStarterArt = preload("res://endless_starter_art.gd")
+const EndlessUpgradeArt = preload("res://endless_upgrade_art.gd")
 const PlayerSettings = preload("res://player_settings.gd")
 const Soundtrack = preload("res://soundtrack.gd")
 const STORY_BEAT = preload("res://assets/backing.wav")
@@ -1388,10 +1389,7 @@ func _style_menu_button(node: Button) -> void:
 	node.focus_exited.connect(update_highlight)
 	node.mouse_entered.connect(update_highlight)
 	node.mouse_exited.connect(update_highlight)
-	node.gui_input.connect(func(event: InputEvent) -> void:
-		if event is InputEventMouseMotion and event.button_mask == 0 \
-				and node.is_hovered() and not node.disabled and not node.has_focus():
-			node.grab_focus())
+	_focus_follows_pointer(node)
 	update_highlight.call()
 	var focus := StyleBoxFlat.new()
 	focus.set_corner_radius_all(6)
@@ -1401,6 +1399,12 @@ func _style_menu_button(node: Button) -> void:
 	node.add_theme_stylebox_override("focus", focus)
 	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
 		node.add_theme_color_override(state, PAPER)
+
+func _focus_follows_pointer(node: Button) -> void:
+	node.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseMotion and event.button_mask == 0 \
+				and node.is_hovered() and not node.disabled and not node.has_focus():
+			node.grab_focus())
 
 func _title_cover(focus_settings: bool) -> void:
 	_label(cover_copy, "锦衣 Studio「文脉新生」", Rect2(81, 94, 407, 43), 16, Color("#e6c5a3"))
@@ -1557,15 +1561,16 @@ func _paper_choice(area: Rect2, action: Callable) -> Button:
 	card.add_theme_stylebox_override("pressed", _paper_skin(_playbill_paper, Color(0.87, 0.83, 0.80)))
 	return card
 
-func _focus_paper_choices(choices: Array[Control], initial: int) -> void:
+func _focus_endless_choices(choices: Array[Control], initial: int) -> void:
+	var rim := StyleBoxFlat.new()
+	rim.draw_center = false
+	rim.set_border_width_all(3)
+	rim.set_corner_radius_all(3)
+	rim.border_color = Color("#c45338")
 	_link_menu_focus(choices)
 	for index in range(choices.size()):
 		var card := choices[index]
 		card.focus_mode = Control.FOCUS_ALL
-		var rim := StyleBoxFlat.new()
-		rim.draw_center = false
-		rim.set_border_width_all(2)
-		rim.border_color = COPPER
 		card.add_theme_stylebox_override("focus", rim)
 		card.focus_neighbor_left = choices[posmod(index - 1, choices.size())].get_path()
 		card.focus_neighbor_right = choices[(index + 1) % choices.size()].get_path()
@@ -1657,54 +1662,92 @@ func _starter_navigation(event: InputEventKey) -> bool:
 func _endless_branch_cover() -> void:
 	var index := _branch_picker
 	var data := model.instrument(index)
-	var tint: Color = data.tint.darkened(0.68)
-	_label(cover_copy, "%s · 选择流派" % data.title, Rect2(10, 55, 940, 74), 44, PAPER, true, true)
-	_label(cover_copy, "这件乐器本局可选一条路线。", Rect2(10, 130, 940, 34), 16, DIM, true)
+	_label(cover_copy, "选择流派", Rect2(10, 39, 940, 64), 44, PAPER, true, true)
+	_label(cover_copy, "这件乐器本局可选一条路线。", Rect2(10, 106, 940, 30), 18, DIM, true)
 	var options: Array[Control] = []
 	for branch in range(2):
-		var card := _paper_choice(Rect2(130 + branch * 360, 181, 340, 276), _select_endless_branch.bind(branch))
+		var card := _endless_card(Rect2(99 + branch * 402, 144, 360, 342),
+			_select_endless_branch.bind(branch), EndlessUpgradeArt.Layout.BRANCH, index, branch)
 		card.name = "EndlessBranch%d" % branch
-		_fold_corner(card, Vector2(336, 4), 20.0, FOLD)
-		_glyph(card, index, Vector2(147, 14))
-		_label(card, EndlessRun.BRANCH_NAMES[index][branch], Rect2(12, 61, 316, 47), 32, tint, true, true)
+		_label(card, data.title, Rect2(19, 91, 74, 29), 21, PAPER, true, true)
+		_label(card, EndlessRun.BRANCH_NAMES[index][branch], Rect2(119, 40, 130, 58), 40, PAPER, false, true)
 		for rank in range(2):
-			var y := 117 + rank * 68
-			_label(card, ["入门", "二阶"][rank], Rect2(20, y, 42, 46), 15, VERMILION, true)
-			var detail := _label(card, "", Rect2(72, y, 242, 46), 16, INK)
+			var y := 145 + rank * 103
+			_label(card, ["入门", "二阶"][rank], Rect2(20, y, 50, 87), 19, VERMILION, true, true)
+			var detail := _label(card, "", Rect2(86, y, 249, 87), 20, INK)
 			detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			detail.text = EndlessRun.BRANCH_DESCRIPTIONS[index][branch][rank]
 		options.append(card)
-	options.append(_menu_button(cover_copy, "返回强化", Rect2(384, 476, 192, 48), _back_from_branch))
-	_focus_paper_choices(options, 0)
+	options.append(_menu_button(cover_copy, "返回强化", Rect2(384, 502, 192, 46), _back_from_branch))
+	_focus_endless_choices(options, 0)
 
-func _upgrade_cover() -> void:
-	_label(cover_copy, "挑一张强化", Rect2(10, 78, 940, 74), 48, PAPER, true, true)
-	var caption := "选定后继续行动。" if endless != null else "选定后四拍开战。"
-	_label(cover_copy, caption, Rect2(10, 160, 940, 34), 16, DIM, true)
+func _endless_card(area: Rect2, action: Callable, layout: EndlessUpgradeArt.Layout, instrument: int, branch := 0) -> Button:
+	var card := _paper_choice(area, action)
+	var art := EndlessUpgradeArt.new()
+	art.layout = layout
+	art.instrument = instrument
+	art.branch = branch
+	art.paper = _playbill_paper
+	art.size = area.size
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	card.add_child(art)
+	_focus_follows_pointer(card)
+	return card
+
+func _endless_upgrade_cover() -> void:
+	_label(cover_copy, "挑一张强化", Rect2(10, 39, 940, 72), 48, PAPER, true, true)
 	var options: Array[Control] = []
 	for index in range(3):
+		var layout := EndlessUpgradeArt.Layout.UNLOCK
+		if endless.unlocked[index] != 0:
+			match endless.ranks[index]:
+				0: layout = EndlessUpgradeArt.Layout.ROUTES
+				1: layout = EndlessUpgradeArt.Layout.RANK
+				2: layout = EndlessUpgradeArt.Layout.GENERAL
+		var general := layout == EndlessUpgradeArt.Layout.GENERAL
+		var card := _endless_card(Rect2(26 + index * 312, 146, 284, 330),
+			_select_upgrade.bind(index), layout, 3 if general else index, endless.branches[index])
+		card.name = "EndlessUpgrade%d" % index
+		var heading: String = model.instrument(index).title if layout == EndlessUpgradeArt.Layout.UNLOCK \
+			else endless.upgrade_header(index)
+		_label(card, heading, Rect2(22, 79, 240, 29), 24, PAPER, true, true)
+		_label(card, preferences.key_label(index + 5), Rect2(15, 16, 72, 29), 18, GOLD, true)
+		var featured := "解锁乐器" if layout == EndlessUpgradeArt.Layout.UNLOCK else endless.upgrade_title(index)
+		_label(card, featured, Rect2(12, 125, 260, 47), 34, INK, true, true)
+		if layout == EndlessUpgradeArt.Layout.ROUTES:
+			for route in range(2):
+				_label(card, EndlessRun.BRANCH_NAMES[index][route],
+					Rect2(19 + route * 128.5, 251, 117.5, 44), 25, INK, true, true)
+		else:
+			var detail_area := Rect2(24, 229, 236, 83) if layout == EndlessUpgradeArt.Layout.RANK else Rect2(24, 196, 236, 110)
+			var detail := _label(card, "", detail_area, 20, INK, true)
+			detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			detail.text = endless.upgrade_detail(index)
+		options.append(card)
+	_focus_endless_choices(options, model.equipped)
+
+func _upgrade_cover() -> void:
+	if endless != null:
+		_endless_upgrade_cover()
+		return
+	_label(cover_copy, "挑一张强化", Rect2(10, 78, 940, 74), 48, PAPER, true, true)
+	_label(cover_copy, "选定后四拍开战。", Rect2(10, 160, 940, 34), 16, DIM, true)
+	for index in range(3):
 		var data := model.instrument(index)
-		var rank := endless.ranks[index] if endless != null else model.levels[index]
+		var rank := model.levels[index]
 		var tint: Color = VERMILION if rank == 2 else data.tint.darkened(0.68)
 		var card := _paper_choice(Rect2(60 + index * 292, 217, 256, 244), _select_upgrade.bind(index))
 		var featured: String = data.upgrade_titles[rank] if rank < 2 else "护灯"
 		var explain: String = data.upgrade_descriptions[rank] if rank < 2 else "补一盏灯。满灯时抵挡下一次熄灯。"
 		var header: String = "%s · %d阶" % [data.title, rank + 1] if rank < 2 else "%s已满阶" % data.title
-		if endless != null:
-			header = endless.upgrade_header(index)
-			featured = endless.upgrade_title(index)
-			explain = endless.upgrade_detail(index)
-			options.append(card)
 		_fold_corner(card, Vector2(252, 4), 20.0, FOLD)
 		_label(card, preferences.key_label(index + 5), Rect2(10, 16, 66, 27), 17, VERMILION, true, true)
 		_glyph(card, index, Vector2(105, 24))
 		_label(card, header, Rect2(8, 76, 240, 26), 15, INK, true)
 		_label(card, featured, Rect2(8, 101, 240, 52), 32, tint, true, true)
 		var detail := _label(card, "", Rect2(21, 153, 214, 62), 16, INK, true)
-		detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if endless != null else TextServer.AUTOWRAP_ARBITRARY
+		detail.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
 		detail.text = explain
-	if not options.is_empty():
-		_focus_paper_choices(options, model.equipped)
 
 func _settings_cover() -> void:
 	var body := Control.new()

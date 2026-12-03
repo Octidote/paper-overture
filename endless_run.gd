@@ -388,7 +388,7 @@ func _release_lanterns() -> void:
 		enemy.vanish_at = time
 		var at := enemy.position.clamp(WORLD.position, WORLD.end - Vector2.ONE)
 		shots.append(_lantern_burst(at))
-		events.append({"kind": "endless_lantern_burst", "position": at})
+		events.append({"kind": "endless_lantern_burst", "position": at, "time": time})
 
 func _monster_walk(monster: Monster, target: Vector2, dt: float) -> Vector2:
 	var enemy := monster as PaperEnemy
