@@ -4,6 +4,11 @@ const Run = preload("res://town_rehearsal.gd")
 const Model = preload("res://stage_model.gd")
 const View = preload("res://forest_projection.gd")
 const CURTAINS = preload("res://assets/rehearsal-curtains.png")
+const PAVILION = preload("res://assets/rehearsal-pavilion.png")
+const PAVILION_SOURCE := Rect2(202, 8, 1370, 866)
+const PAVILION_BOUNDS := Rect2(-204, -162, 408, 212)
+const LANTERN_SPACING := 42.0
+const LANTERN_HOOK_Y := -126.0
 const INK := Color("#352820")
 const GOLD := Color("#f6ce8d")
 const RED := Color("#9e4330")
@@ -11,6 +16,7 @@ const RED := Color("#9e4330")
 var canvas: Node2D
 var view: View
 var font: Font
+var _soft_light := _make_soft_light()
 
 func _init(target: Node2D, projection: View, sign_font: Font) -> void:
 	canvas = target
@@ -19,42 +25,41 @@ func _init(target: Node2D, projection: View, sign_font: Font) -> void:
 
 func paint(run: Run) -> void:
 	_street_landmarks(run.time)
-	paint_stage(view.to_screen(Run.VENUES[Run.Venue.STAGE]), run.lanterns, run.time, _stage_light(run), "街口灯棚")
+	_paint_pavilion(view.to_screen(Run.VENUES[Run.Venue.STAGE]), run.lanterns, run.time, _stage_light(run))
 	if run.state == Run.State.STREET:
 		_waypoint(run)
 
-func paint_stage(feet: Vector2, lit: int, time: float, light: float, caption: String) -> void:
-	var riser := PackedVector2Array([feet + Vector2(-132, -41), feet + Vector2(121, -41),
-		feet + Vector2(151, 56), feet + Vector2(-154, 56)])
-	var under := PackedVector2Array([riser[3], riser[2], riser[2] + Vector2(0, 12), riser[3] + Vector2(0, 12)])
-	canvas.draw_colored_polygon(under, Color("#55342b"))
-	canvas.draw_colored_polygon(riser, Color("#80654a"))
-	for i in range(9):
-		var weight := float(i) / 8.0
-		var left := riser[0].lerp(riser[3], weight)
-		var right := riser[1].lerp(riser[2], weight)
-		canvas.draw_line(left, right, Color("#51372a"), 1.1, true)
-		canvas.draw_line(left + Vector2(1, 2), right + Vector2(-1, 2), Color("#a48358"), 1.0, true)
-	var carpet := PackedVector2Array([feet + Vector2(-73, -15), feet + Vector2(76, -15),
-		feet + Vector2(85, 43), feet + Vector2(-83, 43)])
-	canvas.draw_colored_polygon(carpet, Color("#6f3e33"))
-	canvas.draw_polyline(PackedVector2Array([carpet[0], carpet[1], carpet[2], carpet[3], carpet[0]]), Color("#bd9360"), 1.4, true)
-	canvas.draw_line(riser[3], riser[2], Color("#c59765"), 2.0, true)
-	var bar := feet + Vector2(0, -150)
-	for side: float in [-1.0, 1.0]:
-		var upright := Vector2(side * 145.0, 0)
-		canvas.draw_line(feet + upright + Vector2(0, 2), bar + upright + Vector2(0, 4), INK, 8.0, true)
-		canvas.draw_line(feet + upright + Vector2(2, 1), bar + upright, Color("#a2764c"), 2.0, true)
-		canvas.draw_circle(bar + upright, 5.0, GOLD, true, -1, true)
-	_shape(bar, Color("#773731"), [Vector2(-157, -6), Vector2(157, -6), Vector2(152, 16),
-		Vector2(103, 27), Vector2(51, 21), Vector2(0, 28), Vector2(-51, 21), Vector2(-102, 27), Vector2(-152, 16)])
-	canvas.draw_line(bar + Vector2(-157, -6), bar + Vector2(157, -6), Color("#c29a60"), 2.0, true)
+func _paint_pavilion(feet: Vector2, lit: int, time: float, light: float) -> void:
+	var bounds := Rect2(feet + PAVILION_BOUNDS.position, PAVILION_BOUNDS.size)
+	if not bounds.grow(48.0).intersects(Rect2(0, 0, 1250, 780)):
+		return
+	_glow(feet + Vector2(0, 34), Vector2(462, 105), Color(0.04, 0.046, 0.036, 0.72))
+	_glow(feet + Vector2(0, 45), Vector2(435, 45), Color(0.04, 0.034, 0.025, 0.60))
+	var wood := Color(0.75 + 0.22 * light, 0.71 + 0.24 * light, 0.62 + 0.27 * light)
+	canvas.draw_texture_rect_region(PAVILION, bounds, PAVILION_SOURCE, wood)
 	if light > 0.0:
-		_spotlights(feet, light)
+		_spotlights(feet, lit, light)
 	for index in range(8):
-		var x := 35.5 * (index - 3.5)
-		_lantern(bar + Vector2(x, 26 + 2 * sin(index * 1.9)), index < lit, time)
-	_label(bar + Vector2(0, -12), caption, Color("#f1d8a6"), 15)
+		_lantern(_lantern_hook(feet, index), index < lit, time, light)
+
+static func _make_soft_light() -> GradientTexture2D:
+	var gradient := Gradient.new()
+	gradient.offsets = PackedFloat32Array([0.0, 0.26, 0.65, 1.0])
+	gradient.colors = PackedColorArray([Color.WHITE, Color(1, 1, 1, 0.74), Color(1, 1, 1, 0.22), Color(1, 1, 1, 0)])
+	var texture := GradientTexture2D.new()
+	texture.gradient = gradient
+	texture.width = 128
+	texture.height = 128
+	texture.fill = GradientTexture2D.FILL_RADIAL
+	texture.fill_from = Vector2(0.5, 0.5)
+	texture.fill_to = Vector2(1.0, 0.5)
+	return texture
+
+func _glow(at: Vector2, size: Vector2, tint: Color) -> void:
+	canvas.draw_texture_rect(_soft_light, Rect2(at - size * 0.5, size), false, tint)
+
+static func _lantern_hook(feet: Vector2, index: int) -> Vector2:
+	return feet + Vector2(LANTERN_SPACING * (index - 3.5), LANTERN_HOOK_Y)
 
 func draw_curtains(run: Run, frame: Vector2) -> void:
 	if not run.is_finale():
@@ -124,22 +129,22 @@ func _landmark_shadow(at: Vector2, radius: float) -> void:
 	canvas.draw_circle(Vector2.ZERO, radius, Color("#1c261d8c"), true, -1, true)
 	canvas.draw_set_transform(Vector2.ZERO)
 
-func _spotlights(feet: Vector2, weight: float) -> void:
-	for side: float in [-1.0, 1.0]:
-		var lantern := feet + Vector2(side * 89, -112)
-		var target := feet + Vector2(side * 35, 32)
-		var beam := PackedVector2Array([lantern + Vector2(-7, 0), lantern + Vector2(7, 0),
-			target + Vector2(59, 7), target + Vector2(-59, 7)])
-		var tint := Color(1.0, 0.68, 0.31, 0.24 * weight)
-		var haze := Color(1.0, 0.56, 0.19, 0.11 * weight)
-		canvas.draw_polygon(beam, PackedColorArray([tint, tint, haze, haze]))
-		var core := PackedVector2Array([lantern + Vector2(-4, 0), lantern + Vector2(4, 0),
-			target + Vector2(25, 0), target + Vector2(-25, 0)])
-		canvas.draw_polygon(core, PackedColorArray([tint, tint, haze, haze]))
-		canvas.draw_set_transform(target, 0.0, Vector2(1.0, 0.35))
-		for halo in range(3, 0, -1):
-			canvas.draw_circle(Vector2.ZERO, 29.0 + halo * 12.0, Color(1, 0.64, 0.29, weight * 0.08), true, -1, true)
-		canvas.draw_set_transform(Vector2.ZERO)
+func _spotlights(feet: Vector2, lit: int, weight: float) -> void:
+	for index in [1, 6]:
+		if lit <= index:
+			continue
+		var lantern := _lantern_hook(feet, index) + Vector2(0, 25)
+		var target := feet + Vector2(-66 if index == 1 else 66, 4)
+		var beam := Color(1.0, 0.63, 0.25, weight * 0.20)
+		var warmth := Color(1.0, 0.69, 0.32, weight * 0.32)
+		var clear := Color(warmth, 0)
+		for side: float in [-1.0, 1.0]:
+			var falloff := PackedVector2Array([lantern, lantern + Vector2(side * 7, 0),
+				target + Vector2(side * 64, 0), target])
+			canvas.draw_polygon(falloff, PackedColorArray([beam, clear, clear, warmth]))
+		_glow(target, Vector2(172, 63), Color(1.0, 0.64, 0.26, weight * 0.50))
+	if lit >= 7:
+		_glow(feet + Vector2(0, 15), Vector2(233, 51), Color(1.0, 0.72, 0.36, weight * 0.19))
 
 func _waypoint(run: Run) -> void:
 	var at := view.to_screen(run.destination())
@@ -160,50 +165,104 @@ func _waypoint(run: Run) -> void:
 	canvas.draw_rect(Rect2(plaque - Vector2(35, 15), Vector2(70, 26)), Color("#bf9867"), false, 1.0)
 	_label(plaque + Vector2(0, 3), Run.NAMES[run.stop], GOLD, 16)
 
-func _lantern(at: Vector2, lit: bool, time: float) -> void:
-	var tone := Color("#833d31")
+func _lantern(at: Vector2, lit: bool, time: float, light: float) -> void:
+	var tone := Color("#67332c")
+	var rib := Color("#a06147")
+	var rim := Color("#a77a50")
+	var intensity := (0.61 + 0.39 * light) * (0.96 + 0.04 * sin(time * 4.4 + at.x))
 	if lit:
-		var glow := 0.035 + 0.01 * sin(time * 4.4 + at.x)
-		for ring in range(4, 0, -1):
-			canvas.draw_circle(at + Vector2(0, 11), 10.0 + 7 * ring, Color(1, 0.55, 0.22, glow), true, -1.0, true)
-		tone = Color("#de7950")
-	canvas.draw_line(at - Vector2(0, 4), at + Vector2(0, 24), Color("#c1965c"), 1.5, true)
-	_shape(at, tone, [Vector2(-7, 2), Vector2(7, 2), Vector2(10, 8), Vector2(7, 17), Vector2(-7, 17), Vector2(-10, 8)])
-	for rib: float in [-3.5, 3.5]:
-		canvas.draw_line(at + Vector2(rib, 4), at + Vector2(rib, 15), Color("#ad6544") if not lit else GOLD, 1, true)
-	canvas.draw_line(at + Vector2(-6, 0), at + Vector2(6, 0), Color("#ba945d"), 2, true)
-	canvas.draw_line(at + Vector2(-6, 18), at + Vector2(6, 18), Color("#ba945d"), 2, true)
+		_glow(at + Vector2(0, 16), Vector2(65, 71), Color(1.0, 0.51, 0.20, 0.38 * intensity))
+		tone = tone.lerp(Color("#ec8d4e"), intensity)
+		rib = Color("#f7c382").lerp(Color("#ffdb9a"), intensity)
+		rim = Color("#db9a56")
+	canvas.draw_line(at - Vector2(0, 2), at + Vector2(0, 35), rim, 1.25, true)
+	_shape(at, Color("#41271c"), [Vector2(-6, 4), Vector2(6, 4), Vector2(11, 9),
+		Vector2(12, 20), Vector2(7, 27), Vector2(-7, 27), Vector2(-12, 20), Vector2(-11, 9)])
+	_shape(at, tone, [Vector2(-6, 6), Vector2(6, 6), Vector2(9, 11),
+		Vector2(10, 20), Vector2(6, 25), Vector2(-6, 25), Vector2(-10, 20), Vector2(-9, 11)])
+	if lit:
+		_glow(at + Vector2(0, 15), Vector2(19, 24), Color(1.0, 0.85, 0.55, 0.70 * intensity))
+	for side: float in [-1.0, 1.0]:
+		canvas.draw_polyline(PackedVector2Array([at + Vector2(side * 3.0, 7), at + Vector2(side * 6.0, 13),
+			at + Vector2(side * 5.5, 20), at + Vector2(side * 3.0, 24)]), rib, 1.0, true)
+	canvas.draw_line(at + Vector2(0, 7), at + Vector2(0, 24), Color(rib, 0.70), 0.8, true)
+	canvas.draw_line(at + Vector2(-6, 5), at + Vector2(6, 5), rim, 2.0, true)
+	canvas.draw_line(at + Vector2(-6, 26), at + Vector2(6, 26), rim, 2.0, true)
+	_shape(at, Color("#a2523d") if lit else Color("#703a2c"),
+		[Vector2(0, 31), Vector2(2.8, 39), Vector2(-2.8, 39)])
 
 func drummer(world: Vector2, stride: float, strike: float, bow: float, facing: float, on_stand: bool) -> void:
 	var foot := view.to_screen(world)
 	var scale := view.scale_at(world)
+	var orientation := Vector2(facing, 1.0) * scale
 	canvas.draw_set_transform(foot, 0.0, Vector2(1.0, 0.45) * scale)
 	canvas.draw_circle(Vector2.ZERO, 23, Color("#0c1915a8"), true, -1, true)
-	canvas.draw_set_transform(foot, facing * bow * 0.15, Vector2(facing, 1.0) * scale)
-	var rise := absf(stride) * 1.6
+	canvas.draw_set_transform(foot, 0.0, orientation)
 	for side: float in [-1.0, 1.0]:
-		canvas.draw_line(Vector2(side * 6, -11), Vector2(side * 9 + side * stride * 4, -2), INK, 5.0, true)
-	_shape(Vector2(0, -rise), INK, [Vector2(-13, -30), Vector2(10, -30), Vector2(16, -9), Vector2(8, -4), Vector2(-13, -6), Vector2(-17, -10)])
-	_shape(Vector2(0, -rise), Color("#4d596a"), [Vector2(-11, -29), Vector2(8, -28), Vector2(13, -9), Vector2(6, -6), Vector2(-13, -8), Vector2(-15, -11)])
-	_shape(Vector2(0, -rise), Color("#7c8190"), [Vector2(-11, -28), Vector2(0, -27), Vector2(5, -17), Vector2(-11, -11)])
-	_shape(Vector2(0, -rise + bow * 4), Color("#e8bc91"), [Vector2(-7, -39), Vector2(8, -40), Vector2(13, -29), Vector2(6, -23), Vector2(-4, -27)])
-	_shape(Vector2(0, -rise + bow * 4), INK, [Vector2(-10, -37), Vector2(-10, -42), Vector2(-2, -47), Vector2(8, -45), Vector2(13, -39)])
-	canvas.draw_line(Vector2(-9, -39 - rise + bow * 4), Vector2(12, -38 - rise + bow * 4), Color("#ac523b"), 2.7, true)
-	var drum_at := Vector2(17, -11 if on_stand else -15 - stride * 2.0)
+		var boot := Vector2(side * (8.0 + stride * 3.4), -maxf(side * stride, 0.0) * 2.7)
+		canvas.draw_line(Vector2(side * 6, -12), boot, Color("#242737"), 4.7, true)
+		canvas.draw_line(boot - Vector2(2, 0), boot + Vector2(3.3, 0), INK, 3.1, true)
+	var hem := stride * 3.0
+	_shape(Vector2.ZERO, Color("#28313d"), [Vector2(-14, -20), Vector2(11, -20), Vector2(15, -7),
+		Vector2(6 + hem, -4), Vector2(-2, -7), Vector2(-15 + hem, -4), Vector2(-17, -8)])
+	_shape(Vector2.ZERO, Color("#535e75"), [Vector2(-11, -18), Vector2(9, -18), Vector2(12, -8),
+		Vector2(6 + hem, -6), Vector2(-2, -9), Vector2(-13 + hem, -6)])
+	canvas.draw_line(Vector2(-13 + hem, -6), Vector2(-3, -9), Color("#9a9da8"), 1.15, true)
+	var at := foot + Vector2(facing * bow * 3.0, bow * 4.0 - absf(stride) * 1.7) * scale
+	var body := Transform2D(facing * bow * 0.22, orientation, 0.0, at)
+	canvas.draw_set_transform_matrix(body)
+	var skin := Color("#e9bd92")
+	_shape(Vector2.ZERO, Color("#28313d"), [Vector2(-18, -25), Vector2(-11, -32), Vector2(7, -32),
+		Vector2(15, -26), Vector2(13, -19), Vector2(10, -13), Vector2(-14, -14), Vector2(-18, -19)])
+	_shape(Vector2.ZERO, Color("#4f5b72"), [Vector2(-15, -25), Vector2(-10, -30), Vector2(6, -30),
+		Vector2(13, -25), Vector2(10, -16), Vector2(-13, -16)])
+	_shape(Vector2.ZERO, Color("#7d879e"), [Vector2(-14, -25), Vector2(-10, -29), Vector2(1, -25),
+		Vector2(-4, -17), Vector2(-12, -18)])
+	canvas.draw_polyline(PackedVector2Array([Vector2(-8, -29), Vector2(4, -24), Vector2(-1, -17)]), Color("#b5ada2"), 1.3, true)
+	canvas.draw_line(Vector2(-12, -16), Vector2(9, -16), Color("#956952"), 2.2, true)
+	_shape(Vector2.ZERO, skin, [Vector2(-6, -39), Vector2(7, -40), Vector2(9, -36),
+		Vector2(13, -31), Vector2(6, -25), Vector2(-4, -28)])
+	canvas.draw_line(Vector2(5, -34), Vector2(8, -34), Color("#49362e"), 1.1, true)
+	_shape(Vector2.ZERO, Color("#232934"), [Vector2(-12, -37), Vector2(-11, -45),
+		Vector2(-4, -49), Vector2(6, -47), Vector2(13, -41), Vector2(10, -37), Vector2(-2, -36)])
+	_shape(Vector2.ZERO, Color("#485269"), [Vector2(-10, -41), Vector2(-6, -46), Vector2(3, -46),
+		Vector2(9, -42), Vector2(-1, -41)])
+	canvas.draw_line(Vector2(-10, -39), Vector2(10, -40), Color("#a67961"), 1.75, true)
+	_shape(Vector2.ZERO, Color("#3e485f"), [Vector2(-9, -40), Vector2(-15, -34), Vector2(-19 - hem, -34), Vector2(-12, -42)])
+	var drum_at := Vector2(17, -10 if on_stand else -16 - stride * 2.0)
+	var drum_pose := Transform2D(0.0, orientation, 0.0, foot) if on_stand else body
+	canvas.draw_set_transform_matrix(drum_pose)
+	_draw_drum(drum_at, strike, on_stand)
+	var world_to_body := body.affine_inverse()
+	canvas.draw_set_transform_matrix(body)
+	for hand: float in [-1.0, 1.0]:
+		var shoulder := Vector2(3 + hand * 9, -25)
+		var raised := Vector2(22 + 7 * hand, -39 - 5 * hand)
+		var contact := world_to_body * (drum_pose * (drum_at + Vector2(hand * 7, -12)))
+		var lowered := Vector2(27 + 3 * hand, -24 + 2 * hand)
+		var tip := raised.lerp(contact, strike).lerp(lowered, bow)
+		if not on_stand:
+			tip = Vector2(23 + 7 * hand, -36 - stride * hand * 2.0)
+		var grip := tip.lerp(shoulder, 0.45) + Vector2(-2, 4)
+		var seam := shoulder.direction_to(grip).orthogonal()
+		_shape(Vector2.ZERO, Color("#3d485d"), [shoulder - seam * 4, grip - seam * 2.7, grip + seam * 2.7, shoulder + seam * 4])
+		canvas.draw_line(grip - seam * 2.6, grip + seam * 2.6, Color("#a9a3a0"), 1.3, true)
+		canvas.draw_line(grip, tip, Color("#c7945b"), 1.75, true)
+		canvas.draw_circle(grip, 2.1, skin, true, -1, true)
+		canvas.draw_circle(tip, 2.4, Color("#b96448"), true, -1, true)
+	canvas.draw_set_transform(Vector2.ZERO)
+
+func _draw_drum(drum_at: Vector2, strike: float, on_stand: bool) -> void:
 	if on_stand:
 		for side: float in [-1.0, 1.0]:
 			canvas.draw_line(drum_at + Vector2(side * 7, 0), Vector2(drum_at.x + side * 12, 5), INK, 3, true)
-	_shape(drum_at, Color("#81372c"), [Vector2(-15, -11), Vector2(15, -11), Vector2(13, -2), Vector2(7, 2), Vector2(-7, 2), Vector2(-13, -2)])
-	var skin := PackedVector2Array([drum_at + Vector2(-15, -11), drum_at + Vector2(-9, -16), drum_at + Vector2(10, -16),
-		drum_at + Vector2(15, -11), drum_at + Vector2(8, -7), drum_at + Vector2(-8, -7)])
-	canvas.draw_colored_polygon(skin, Color("#eed5a2") if strike > 0.08 else Color("#cda579"))
+	_shape(drum_at, Color("#542923"), [Vector2(-16, -11), Vector2(16, -11), Vector2(13, 0), Vector2(7, 3), Vector2(-7, 3), Vector2(-13, 0)])
+	_shape(drum_at, Color("#975040"), [Vector2(-14, -9), Vector2(13, -9), Vector2(9, -1), Vector2(-7, 1), Vector2(-12, -2)])
+	var drumhead := Color("#c7986a").lerp(Color("#f3d8a5"), strike)
+	_shape(drum_at, drumhead, [Vector2(-16, -11), Vector2(-10, -16), Vector2(10, -16),
+		Vector2(16, -11), Vector2(8, -7), Vector2(-8, -7)])
 	for stud: int in [-8, 0, 8]:
 		canvas.draw_circle(drum_at + Vector2(stud, -6), 1.2, GOLD, true, -1, true)
-	for hand: float in [-1.0, 1.0]:
-		var grip := Vector2(7 + 9 * hand, -23 - 9 * (1.0 - strike) + 3 * hand)
-		canvas.draw_line(Vector2(3 + 5 * hand, -25), grip, Color("#d3ad86"), 3.6, true)
-		canvas.draw_line(grip, grip + Vector2(12, -7 + 18 * strike), Color("#e6bb79"), 1.8, true)
-	canvas.draw_set_transform(Vector2.ZERO)
 
 func _shape(origin: Vector2, tone: Color, points: Array[Vector2]) -> void:
 	var geometry := PackedVector2Array()

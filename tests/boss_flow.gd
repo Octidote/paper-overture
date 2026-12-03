@@ -12,8 +12,12 @@ var stage: Stage
 var run: Boss
 var failures := 0
 var capture := "--capture" in OS.get_cmdline_user_args()
+var capture_dir := "res://build/boss-cues-audio-qa"
 
 func _initialize() -> void:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--capture-dir="):
+			capture_dir = arg.trim_prefix("--capture-dir=")
 	call_deferred("_run")
 
 
@@ -70,6 +74,11 @@ func _run() -> void:
 	_aim(run.weak_point())
 	_check(run.position == Boss.START and run.model.shots.is_empty(), "Reveal blocks moving and playing")
 	await _frame("reveal")
+	if capture:
+		_tick(0.59 - run.age)
+		await _frame("white-mask")
+		_tick(1.21 - run.age)
+		await _frame("reveal-body")
 	await _check_guide()
 	_wait_phase(Boss.Phase.MASK)
 	_check(run.position == Boss.START and run.action == Boss.Action.ENTER, "The main encounter starts behind the rail")
@@ -82,6 +91,7 @@ func _run() -> void:
 	await _frame("landed")
 	_tick(Boss.SWEEP_WINDUP * 0.8)
 	_check(run.stamina == 3 and run.attack == Boss.Attack.SWEEP, "Standing in the warning is safe during windup")
+	await _frame("sweep-windup")
 	_tick(Boss.SWEEP_TIME + 0.27)
 	_check(run.stamina == 2, "The moving sleeve hits once when it crosses the stationary player")
 	_wait_phase(Boss.Phase.LOST, 18.0)
@@ -653,7 +663,7 @@ func _frame(label: String) -> void:
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
 	var shot := root.get_texture().get_image()
-	var path := "res://build/boss-cues-audio-qa/%dx%d-%s.jpg" % [shot.get_width(), shot.get_height(), label]
+	var path := capture_dir.path_join("%dx%d-%s.jpg" % [shot.get_width(), shot.get_height(), label])
 	_check(shot.save_jpg(path, 0.94) == OK, "Save frame " + label)
 
 func _check(valid: bool, message: String) -> void:

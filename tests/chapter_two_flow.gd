@@ -13,11 +13,15 @@ const Paper = preload("res://paper_enemies.gd")
 var stage: Stage
 var failures := 0
 var capture := "--capture" in OS.get_cmdline_user_args()
+var capture_dir := "res://build"
 
 func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("--capture-dir="):
+			capture_dir = argument.trim_prefix("--capture-dir=")
 	_mechanics()
 	_check_encounters()
 	_check_gate_escape()
@@ -675,7 +679,7 @@ func _frame(name: String) -> void:
 	if capture:
 		await RenderingServer.frame_post_draw
 		var image := root.get_texture().get_image()
-		var output := "res://build/escort-%dx%d-%s.jpg" % [image.get_width(), image.get_height(), name]
+		var output := capture_dir.path_join("escort-%dx%d-%s.jpg" % [image.get_width(), image.get_height(), name])
 		_check(image.save_jpg(output, 0.94) == OK, "Save capture " + name)
 
 func _check(condition: bool, message: String) -> void:

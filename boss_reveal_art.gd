@@ -123,17 +123,17 @@ static func elbow(shoulder: Vector2, cuff: Vector2) -> Vector2:
 	var reach := shoulder.distance_to(cuff) * 0.5
 	return shoulder.lerp(cuff, 0.5) + down_normal(shoulder.direction_to(cuff)) * sqrt(maxf(0.0, 38.0 * 38.0 - reach * reach))
 
-static func draw_palm(canvas: Node2D, side: int, joint: Vector2, cuff: Vector2, resting: float, opacity: float) -> void:
+static func draw_palm(canvas: Node2D, side: int, joint: Vector2, cuff: Vector2, resting: float, opacity: float, tone: Color) -> void:
 	var axis := joint.direction_to(cuff)
 	var rim := axis.orthogonal() * 8.5
-	canvas.draw_line(cuff - rim, cuff + rim, Color(Color("#ab7044"), opacity), 4.2, true)
-	canvas.draw_line(cuff - rim, cuff + rim, Color(Color("#d0a765"), opacity), 1.4, true)
+	canvas.draw_line(cuff - rim, cuff + rim, Color(Color("#ab7044") * tone, opacity), 4.2, true)
+	canvas.draw_line(cuff - rim, cuff + rim, Color(Color("#d0a765") * tone, opacity), 1.4, true)
 	var toward := -1.0 if side == 0 else 1.0
 	var palm := PackedVector2Array()
 	for point: Vector2 in [Vector2(-4, 3), Vector2(3, 4), Vector2(9, -4),
 		Vector2(8, -9), Vector2(3, -8), Vector2(-3, -1)]:
 		palm.append(cuff + Vector2(point.x * toward, point.y).rotated(toward * 0.63 * resting))
-	canvas.draw_colored_polygon(palm, Color(SKIN, opacity))
+	canvas.draw_colored_polygon(palm, Color(SKIN * tone, opacity))
 
 static func fingers(canvas: Node2D, age: float) -> void:
 	if age >= Run.CURTAIN_RELEASE_TIME:

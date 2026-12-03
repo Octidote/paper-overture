@@ -2059,9 +2059,12 @@ func _process(delta: float) -> void:
 		last_tick_usec = Time.get_ticks_usec()
 		accumulator += minf(delta, 0.10)
 		var movement := preferences.movement()
+		var previous_position := model.position
+		var available_time := accumulator
 		while accumulator >= Model.STEP and _live():
 			model.tick(Model.STEP, movement)
 			accumulator -= Model.STEP
+		arena.animate_footwork(previous_position, available_time - accumulator)
 		arena.follow_traveler()
 		arena.cursor = arena.aim_point(arena.get_local_mouse_position())
 		arena.show_cursor = arena.projection.field.has_point(arena.cursor)
@@ -2116,6 +2119,8 @@ func _process_boss(delta: float) -> void:
 	last_tick_usec = Time.get_ticks_usec()
 	accumulator += minf(delta, 0.10)
 	var movement := preferences.movement()
+	var previous_position := model.position
+	var available_time := accumulator
 	while accumulator >= Model.STEP and boss.phase not in [
 		CurtainBoss.Phase.AWAIT_CHALLENGE, CurtainBoss.Phase.WON, CurtainBoss.Phase.LOST,
 	]:
@@ -2123,6 +2128,7 @@ func _process_boss(delta: float) -> void:
 		accumulator -= Model.STEP
 	model.position = boss.position
 	model.time = boss.time
+	arena.animate_footwork(previous_position, available_time - accumulator)
 	arena.cursor = arena.aim_point(arena.get_local_mouse_position())
 	arena.show_cursor = boss.can_move() and arena.projection.field.has_point(arena.cursor)
 	if arena.show_cursor and arena.cursor.distance_squared_to(model.position) > 1.0:
@@ -2223,12 +2229,15 @@ func _process_rehearsal(delta: float) -> void:
 	last_tick_usec = Time.get_ticks_usec()
 	accumulator += minf(delta, 0.10)
 	var movement := preferences.movement()
+	var previous_position := model.position
+	var available_time := accumulator
 	while accumulator >= Model.STEP and rehearsal.state != Rehearsal.State.WON:
 		rehearsal.tick(Model.STEP, movement)
 		accumulator -= Model.STEP
 	model.position = rehearsal.position
 	model.time = rehearsal.time
 	model.aim = rehearsal.direction
+	arena.animate_footwork(previous_position, available_time - accumulator)
 	arena.beat_clock = rehearsal.clock + accumulator
 	arena.acting = rehearsal.is_playing() and rehearsal.clock >= 0.0
 	arena.follow_traveler(delta)

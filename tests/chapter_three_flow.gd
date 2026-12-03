@@ -3,6 +3,7 @@ extends SceneTree
 const Scene = preload("res://stage.tscn")
 const Stage = preload("res://stage.gd")
 const Run = preload("res://town_rehearsal.gd")
+const PavilionArt = preload("res://rehearsal_art.gd")
 const Model = preload("res://stage_model.gd")
 const Boss = preload("res://curtain_boss.gd")
 
@@ -11,11 +12,15 @@ var run: Run
 var failures := 0
 var capture := "--capture" in OS.get_cmdline_user_args()
 var sound := "--sound" in OS.get_cmdline_user_args()
+var capture_dir := "res://build"
 
 func _initialize() -> void:
 	call_deferred("_check_chapter")
 
 func _check_chapter() -> void:
+	for argument in OS.get_cmdline_user_args():
+		if argument.begins_with("--capture-dir="):
+			capture_dir = argument.trim_prefix("--capture-dir=")
 	stage = Scene.instantiate() as Stage
 	stage.settings_path = ""
 	stage.progress_path = "user://rehearsal-qa-%d.cfg" % OS.get_process_id()
@@ -319,6 +324,7 @@ func _play_arrangement(reprise_voices: Array[int], check_inputs: bool) -> Array[
 	_walk_to(Run.VENUES[1])
 	_check(run.companions[0].distance_to(run.position) < 123.0, "The traveler follows the corner through the street")
 	if check_inputs:
+		await _frame("inn-street")
 		_click_at(Vector2(610, 380))
 	else:
 		_key(KEY_ENTER)
@@ -445,12 +451,17 @@ func _play_arrangement(reprise_voices: Array[int], check_inputs: bool) -> Array[
 	for index in range(340):
 		run.tick(Model.STEP, Vector2.ZERO)
 		opening_notes.append_array(run.notes)
-		if run.state == Run.State.COUNT_IN and not run.notes.is_empty():
+		var count_in_note := run.state == Run.State.COUNT_IN and not run.notes.is_empty()
+		if count_in_note:
 			light_steps.append(run.lanterns)
 		stage._process_rehearsal(0.0)
+		if capture and check_inputs and count_in_note and run.lanterns == 3:
+			await _frame("pavilion-count-in")
 		if index == 0:
 			var floor_y := stage.arena.projection.to_screen(run.destination()).y
-			_check(floor_y - 162 > chart.end.y and floor_y + 68 < Stage.SIZE.y,
+			var roof := PavilionArt.PAVILION_BOUNDS.position.y
+			var apron := PavilionArt.PAVILION_BOUNDS.end.y
+			_check(floor_y + roof > chart.end.y and floor_y + apron < Stage.SIZE.y,
 				"The lantern canopy and the entire platform fit below the chart")
 		if run.state == Run.State.RESPONSE:
 			break
@@ -507,6 +518,9 @@ func _play_arrangement(reprise_voices: Array[int], check_inputs: bool) -> Array[
 				await _frame("reprise-beat-%d" % (beat + 1))
 		elif run.state == Run.State.BOW:
 			_check(stage.boss == null and stage.arena.boss == null, "The venue remains on the town stage throughout the bow")
+			if capture and check_inputs and run.clock >= Run.BOW_TIME * 0.5 and run.clock < Run.BOW_TIME * 0.5 + Model.STEP:
+				stage._process_rehearsal(0.0)
+				await _frame("mid-bow")
 			if not saw_lit_bow and run.clock >= Run.BOW_TIME - 0.25:
 				saw_lit_bow = run.lanterns == 8 and run.curtain_handoff() == 0.0
 			if capture and check_inputs and saw_lit_bow and run.clock < Run.BOW_TIME - 0.25 + Model.STEP:
@@ -650,7 +664,7 @@ func _frame(caption: String) -> void:
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
 	var picture := root.get_texture().get_image()
-	var path := "res://build/rehearsal-%dx%d-%s.jpg" % [picture.get_width(), picture.get_height(), caption]
+	var path := capture_dir.path_join("rehearsal-%dx%d-%s.jpg" % [picture.get_width(), picture.get_height(), caption])
 	_check(picture.save_jpg(path, 0.92) == OK, "Save capture " + caption)
 
 func _check(condition: bool, message: String) -> void:

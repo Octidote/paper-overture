@@ -60,6 +60,8 @@ var ui_font: Font
 var effects: Array[Dictionary] = []
 var _hit_reactions: Dictionary[int, Dictionary] = {}
 var _escort_hurt: Dictionary = {}
+var _step_phase := 0.0
+var _step_weight := 0.0
 var acting := false
 var cursor := Vector2.ZERO
 var show_cursor := false
@@ -193,6 +195,16 @@ func clear_effects() -> void:
 	effects.clear()
 	_hit_reactions.clear()
 	_escort_hurt = {}
+	_step_phase = 0.0
+	_step_weight = 0.0
+
+func animate_footwork(previous: Vector2, delta: float) -> void:
+	if delta <= 0.0:
+		return
+	var travel := previous.distance_to(model.position)
+	var moving := travel > 0.01
+	_step_phase = fposmod(_step_phase + travel * 0.079, TAU)
+	_step_weight = move_toward(_step_weight, 1.0 if moving else 0.0, delta * 14.0)
 
 func update_effects(delta: float) -> float:
 	if attack_pose != null and (attack_pose.age >= ATTACK_POSE_TIME or not model.shots.has(attack_pose)):
@@ -744,15 +756,10 @@ func _draw_player() -> void:
 	var scale_factor := projection.scale_at(model.position)
 	if boss != null:
 		scale_factor *= 1.27
-	var at := feet - Vector2(0, 12) * scale_factor
 	var pose := attack_pose
 	var equipped := pose.instrument if (rehearsal != null or boss != null or endless != null) and pose != null else model.equipped
-	if rehearsal != null:
-		at.y += rehearsal.bow * 6.0
-		if rehearsal.moving:
-			at.y -= absf(sin(rehearsal.time * 15.4)) * 2.6
-	elif boss != null and boss.moving:
-		at.y -= absf(sin(boss.time * 15.4)) * 3.3
+	var bow := rehearsal.bow if rehearsal != null else 0.0
+	var stride := sin(_step_phase) * _step_weight
 	var direction: Vector2 = pose.direction if pose != null else model.aim
 	var heading := feet.direction_to(projection.to_screen(model.position + direction * 32.0))
 	var progress := 1.0 if pose == null else clampf(pose.age / ATTACK_POSE_TIME, 0.0, 1.0)
@@ -771,49 +778,99 @@ func _draw_player() -> void:
 		elif until < 0.24:
 			_floor_arc(model.position, 27.0 + until * 54.0, 0, TAU, 0, Color("#ecc08083"), 1.5)
 	var side := -1.0 if heading.x < 0.0 else 1.0
+	var facing := Vector2(side, 1.0) * scale_factor
+	_draw_musician_hem(feet, facing, stride)
 	var lean := release * 5.0 if equipped == 1 else release * 2.0
-	var torso := at + heading * lean * scale_factor
+	var torso := feet + (Vector2(side * bow * 3.0, -12.0 - absf(stride) * 1.8 + bow * 5.0)
+		+ heading * lean) * scale_factor
 	if equipped == 2:
 		torso.y += 3.0 * release * smoothstep(0.08, 0.24, progress) * scale_factor
-	var bow_angle := rehearsal.bow * 0.19 if rehearsal != null else 0.0
-	draw_set_transform(torso, side * (release * 0.12 + bow_angle), Vector2(side, 1.0) * scale_factor)
-	paper(Color("#112b23"), [Vector2(-11, -4), Vector2(7, -4), Vector2(15, 13), Vector2(5, 17), Vector2(-16, 13)])
-	paper(Color("#3e876d"), [Vector2(-9, -7), Vector2(5, -8), Vector2(10, 7), Vector2(13, 11), Vector2(4, 14), Vector2(-15, 10)])
-	paper(Color("#70b08b"), [Vector2(-8, -6), Vector2(2, -7), Vector2(6, 5), Vector2(-1, 10), Vector2(-10, 8)])
-	draw_polyline(PackedVector2Array([Vector2(-11, 9), Vector2(1, 12), Vector2(10, 10)]), Color("#e6c486"), 1.1, true)
-	paper(Color("#192820"), [Vector2(-7, -13), Vector2(-8, -23), Vector2(-2, -24), Vector2(0, -29), Vector2(4, -24), Vector2(9, -21), Vector2(9, -11), Vector2(4, -7), Vector2(-4, -9)])
-	paper(Color("#f3d0a1"), [Vector2(-2, -19), Vector2(7, -20), Vector2(11, -14), Vector2(7, -10), Vector2(1, -9), Vector2(-3, -13)])
-	draw_line(Vector2(5, -16), Vector2(8, -16), Color("#43352c"), 1.2, true)
-	draw_line(Vector2(-6, -22), Vector2(6, -23), Color("#ddb17e"), 1.2, true)
-	var pivot := torso + Vector2(side * 5.0, -12.0) * scale_factor + heading * (5.0 + 2.0 * release) * scale_factor
+	var body := Transform2D(side * (release * 0.10 + bow * 0.27), facing, 0.0, torso)
+	var back_shoulder := body * Vector2(-9, -5)
+	var front_shoulder := body * Vector2(5, -6)
+	draw_set_transform_matrix(body)
+	_draw_musician_jacket(stride, release)
 	var instrument_angle := heading.angle()
+	var timed := pose != null and pose.on_beat
 	match equipped:
 		0:
 			instrument_angle -= side * (0.61 - 0.48 * release)
-			draw_set_transform(pivot + Vector2(0, 9) * scale_factor, instrument_angle, Vector2(1.0, side) * scale_factor)
-			_draw_pipa(progress, release, pose != null and pose.on_beat)
+			var pipa := Transform2D(instrument_angle, Vector2(1.0, side) * scale_factor, 0.0, body * Vector2(7, -2))
+			var to_pipa := pipa.affine_inverse()
+			draw_set_transform_matrix(pipa)
+			_draw_pipa(progress, release, timed, to_pipa * back_shoulder, to_pipa * front_shoulder)
 		1:
 			instrument_angle += side * (-0.27 * release + 0.20 * sin(release * PI))
-			draw_set_transform(pivot, instrument_angle, Vector2(1.0, side) * scale_factor)
-			paper(Color("#164a3b"), [Vector2(-12, 8), Vector2(-7, 0), Vector2(7, 2), Vector2(9, 6), Vector2(-4, 11)])
+			var horn_scale := Vector2(1.0, side) * scale_factor
+			var mouth := body * Vector2(9, -12)
+			var horn_at := mouth + Vector2(4, 0).rotated(instrument_angle) * scale_factor
+			var horn := Transform2D(instrument_angle, horn_scale, 0.0, horn_at)
+			var to_horn := horn.affine_inverse()
+			draw_set_transform_matrix(horn)
+			_musician_sleeve(to_horn * back_shoulder, Vector2(4, 2))
 			paper(Color("#512c24"), [Vector2(-4, -2), Vector2(14, -3), Vector2(24, -9), Vector2(27, 0), Vector2(24, 8), Vector2(14, 3), Vector2(-4, 2)])
 			paper(Color("#c58245"), [Vector2(2, -1), Vector2(15, -2), Vector2(23, -7), Vector2(23, 6), Vector2(15, 2), Vector2(2, 1)])
 			paper(Color("#f4d094"), [Vector2(20, -6), Vector2(24, -9), Vector2(27, -6), Vector2(27, 5), Vector2(24, 8), Vector2(21, 5)])
 			paper(Color("#90483a"), [Vector2(24, -5), Vector2(26, 0), Vector2(24, 5), Vector2(22, 0)])
-			draw_circle(Vector2(8, 2), 2.2, Color("#eed1a7"))
+			_musician_sleeve(to_horn * front_shoulder, Vector2(12, 2))
 			if pose != null and pose.age < 0.079:
 				var breath := 1.0 - pose.age / 0.079
 				if pose.form == "cone":
 					_paper_waves.draw_suona_breath(breath)
 				else:
-					var bright := GOLD if pose.on_beat else Color("#f5b975")
+					var bright := GOLD if timed else Color("#f5b975")
 					draw_polyline(PackedVector2Array([Vector2(28, -6), Vector2(31, -4), Vector2(33, 0), Vector2(31, 4), Vector2(28, 6)]), Color(bright, breath), 1.6, true)
 		2:
-			draw_set_transform(torso + Vector2(side * 10.0, 2.0) * scale_factor, 0, Vector2(side, 1.0) * scale_factor)
-			_draw_bells(progress, release, pose != null and pose.on_beat)
+			var bells := Transform2D(0.0, facing, 0.0, body * Vector2(10, 2))
+			draw_set_transform_matrix(bells)
+			_draw_bells(progress, release, timed, bells.affine_inverse() * front_shoulder)
 	draw_set_transform(Vector2.ZERO)
 
-func _draw_pipa(progress: float, release: float, timed: bool) -> void:
+func _draw_musician_hem(feet: Vector2, facing: Vector2, stride: float) -> void:
+	draw_set_transform(feet, 0.0, facing)
+	for leg: float in [-1.0, 1.0]:
+		var boot := Vector2(leg * (5.5 + stride * 3.4), -maxf(leg * stride, 0.0) * 3.0)
+		draw_line(Vector2(leg * 4.0, -11), boot, Color("#172824"), 4.0, true)
+		draw_line(boot - Vector2(2, 0), boot + Vector2(3.2, 0), Color("#192621"), 2.8, true)
+	var swish := stride * 3.0
+	paper(Color("#102e29"), [Vector2(-10, -20), Vector2(10, -20), Vector2(16, -5),
+		Vector2(7 + swish, -2), Vector2(-2, -5), Vector2(-15 + swish, -1), Vector2(-17, -5)])
+	paper(Color("#3c775f"), [Vector2(-7, -17), Vector2(8, -17), Vector2(13, -6),
+		Vector2(7 + swish, -4), Vector2(-1, -7), Vector2(-13 + swish, -3)])
+	paper(Color("#81a982"), [Vector2(-8, -16), Vector2(-2, -14), Vector2(-5, -8), Vector2(-13 + swish, -4)])
+	draw_polyline(PackedVector2Array([Vector2(-12 + swish, -4), Vector2(-3, -7), Vector2(7 + swish, -4), Vector2(12, -6)]),
+		Color("#d0ac76"), 1.15, true)
+
+func _draw_musician_jacket(stride: float, release: float) -> void:
+	paper(Color("#132f2a"), [Vector2(-13, -7), Vector2(-5, -13), Vector2(4, -12),
+		Vector2(12, -8), Vector2(13, 1), Vector2(9, 6), Vector2(-10, 6), Vector2(-15, 1)])
+	paper(Color("#286352"), [Vector2(-11, -6), Vector2(-4, -11), Vector2(4, -10),
+		Vector2(10, -6), Vector2(11, 3), Vector2(6, 7), Vector2(-9, 5)])
+	paper(Color("#6b9f79"), [Vector2(-10, -6), Vector2(-6, -10), Vector2(1, -5), Vector2(-3, 4), Vector2(-10, 3)])
+	draw_polyline(PackedVector2Array([Vector2(-5, -10), Vector2(5, -5), Vector2(0, 2)]), Color("#e4cb91"), 1.4, true)
+	paper(Color("#a94d37"), [Vector2(-9, 1), Vector2(10, 2), Vector2(9, 5), Vector2(1, 5),
+		Vector2(-5 + stride * 3.0 - release * 2.0, 12), Vector2(-8, 10), Vector2(-3, 4), Vector2(-10, 4)])
+	paper(Color("#cd7651"), [Vector2(-5, 2), Vector2(9, 2), Vector2(7, 3.5), Vector2(-5, 3.5)])
+	paper(Color("#172823"), [Vector2(-8, -11), Vector2(-8, -24), Vector2(-4, -27),
+		Vector2(-1, -32), Vector2(3, -30), Vector2(4, -26), Vector2(9, -21), Vector2(8, -11), Vector2(2, -7)])
+	paper(Color("#efd2a7"), [Vector2(-2, -20), Vector2(6, -21), Vector2(8, -17),
+		Vector2(10, -14), Vector2(8, -12), Vector2(6, -9), Vector2(1, -9), Vector2(-3, -14)])
+	draw_line(Vector2(4, -17), Vector2(7, -17), Color("#4d3b28"), 1.2, true)
+	draw_line(Vector2(-7, -23), Vector2(6, -24), Color("#c49a6c"), 1.5, true)
+	draw_line(Vector2(-6, -24), Vector2(-3, -26), Color("#d9b982"), 1.1, true)
+
+func _musician_sleeve(shoulder: Vector2, grip: Vector2) -> void:
+	var edge := shoulder.direction_to(grip).orthogonal()
+	var fold := shoulder.lerp(grip, 0.48)
+	paper(Color("#173c32"), [shoulder - edge * 4, fold - edge * 4.5, grip - edge * 2,
+		grip + edge * 2.1, fold + edge * 6.5, shoulder + edge * 4.2])
+	paper(Color("#509072"), [shoulder - edge * 2, fold - edge * 2.8,
+		grip - edge * 0.8, fold + edge * 3.4, shoulder + edge * 1.5])
+	draw_line(grip - edge * 2.6, grip + edge * 2.6, Color("#d6b684"), 1.35, true)
+	draw_circle(grip, 2.2, Color("#efd0a2"), true, -1, true)
+
+func _draw_pipa(progress: float, release: float, timed: bool, back: Vector2, front: Vector2) -> void:
+	_musician_sleeve(back, Vector2(13, 1))
 	paper(Color("#393227"), [Vector2(-12, 0), Vector2(-9, -7), Vector2(-2, -9), Vector2(6, -5), Vector2(12, -3), Vector2(25, -3), Vector2(28, 0), Vector2(25, 3), Vector2(12, 3), Vector2(6, 5), Vector2(-2, 9), Vector2(-9, 7)])
 	paper(Color("#c9965e"), [Vector2(-10, 0), Vector2(-7, -6), Vector2(-1, -7), Vector2(6, -4), Vector2(12, -2), Vector2(18, -2), Vector2(18, 2), Vector2(12, 2), Vector2(6, 4), Vector2(-1, 7), Vector2(-7, 6)])
 	draw_line(Vector2(-6, -2), Vector2(23, -1), Color("#f5dfb5"), 1.0, true)
@@ -822,14 +879,13 @@ func _draw_pipa(progress: float, release: float, timed: bool) -> void:
 		draw_line(Vector2(x, -2.8), Vector2(x, 2.8), Color("#a3523b"), 1.0, true)
 	var sweep := smoothstep(0.0, 0.34, progress) - smoothstep(0.52, 1.0, progress) * 0.52
 	var hand := Vector2(1.0 + 3.0 * release, lerpf(-8.0, 8.0, sweep) * release + 3.0 * (1.0 - release))
-	paper(Color("#438367"), [Vector2(-10, 9), Vector2(-7, 4), hand + Vector2(-1, -3), hand + Vector2(1, 2), Vector2(-3, 12)])
-	draw_circle(hand, 2.3, Color("#edd4a2"))
-	draw_circle(Vector2(11, 1), 2.0, Color("#edd4a2"))
+	draw_circle(Vector2(13, 1), 2.0, Color("#edd4a2"), true, -1, true)
+	_musician_sleeve(front, hand)
 	if release > 0.0 and progress < 0.48:
 		var light := GOLD if timed else Color("#a5e4c0")
 		draw_line(hand + Vector2(4, -6), hand + Vector2(6, 3), Color(light, 1.0 - progress / 0.48), 1.35, true)
 
-func _draw_bells(progress: float, release: float, timed: bool) -> void:
+func _draw_bells(progress: float, release: float, timed: bool, shoulder: Vector2) -> void:
 	var frame := Color("#a57952")
 	var rail := 1.3 * release * sin(TAU * progress * 2.0)
 	draw_line(Vector2(2, 8), Vector2(2, -9 + rail), frame, 2.0, true)
@@ -845,8 +901,8 @@ func _draw_bells(progress: float, release: float, timed: bool) -> void:
 	var stroke := smoothstep(0.02, 0.21, progress) - smoothstep(0.30, 0.80, progress) * 0.72
 	var hammer := Vector2(5.0 + 7.0 * release, -18.0 + 20.0 * stroke * release)
 	var hand := Vector2(-3, -1) + Vector2(release * 5.0, -4.0 * release)
+	_musician_sleeve(shoulder, hand)
 	draw_line(hand, hammer, Color("#684733"), 1.75, true)
-	draw_circle(hand, 2.35, Color("#eed1a7"))
 	draw_circle(hammer, 2.35, GOLD if timed else Color("#d4a877"))
 
 func _draw_effect(effect: Dictionary, crowded := false) -> void:

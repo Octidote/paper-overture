@@ -99,6 +99,11 @@ var player_clearance := Vector2.ZERO
 var stage_vertices := PackedVector2Array()
 var stage_uv := PackedVector2Array()
 var stage_indices := PackedInt32Array()
+var ambient := Color.WHITE
+var key_center := Vector2.ZERO
+var key_radii := Vector2.ONE
+var key_strength := 0.0
+var key_tone := Color.WHITE
 var mask_release := Transform2D.IDENTITY
 var traveler_seat := _stage_point(Vector2(328, 718))
 var drummer_seat := _stage_point(Vector2(944, 717))
@@ -186,16 +191,6 @@ func _build_robe_mesh(rows: Array) -> RobeMesh:
 	return mesh
 
 func paint(run: Run, fraction: float) -> void:
-	RenderingServer.canvas_item_add_triangle_array(canvas.get_canvas_item(), stage_indices, stage_vertices,
-		PackedColorArray(), stage_uv, PackedInt32Array(), PackedFloat32Array(), STAGE.get_rid())
-	for index in range(8):
-		var at := _stage_point(Vector2(284 + 97.0 * index, 123))
-		var lit := run.phase in [
-			Run.Phase.REVEAL, Run.Phase.AWAIT_CHALLENGE, Run.Phase.READY, Run.Phase.MASK,
-		] and index % 3 == 0
-		var cord := 28.0 if index >= 2 and index <= 5 else 42.0
-		_lantern(at, 1.0, lit, run.time, cord)
-
 	var sample := run.time + fraction
 	var attack_age := sample - run.attack_at
 	reveal_age = minf(run.age + fraction, Run.INTRO_TIME) if run.phase == Run.Phase.REVEAL else -1.0
@@ -209,6 +204,7 @@ func paint(run: Run, fraction: float) -> void:
 		_pose(run, release_at, release_at - run.attack_at)
 		mask_release = _peeling_mask(_mask_drop_side(run), MASK_RELEASE_TIME)
 	_pose(run, sample, attack_age)
+	_paint_stage_light(run, attack_age)
 	_draw_mask_on_stage(run, mask_age)
 	if stage_presence > 0.0:
 		_draw_foot_shadow(run, sample)
@@ -220,6 +216,90 @@ func paint(run: Run, fraction: float) -> void:
 		elif run.action == Run.Action.WINDUP and attack_age >= Run.PAPER_LOCK:
 			_paper_forecast(run, attack_age)
 	_companions(run)
+
+func _paint_stage_light(run: Run, attack_age: float) -> void:
+	var backdrop := Color("#daddd6")
+	var source := Vector2(SIZE.x * 0.5 - 39.0, 99)
+	var beam := Color("#d6b487")
+	var wash := 0.0
+	var open_weight := run.weak_edge_strength()
+	ambient = Color("#d0c9bc")
+	key_tone = Color("#fff3de")
+	key_center = face
+	key_radii = Vector2(52, 53)
+	key_strength = 0.0
+
+	if reveal_age >= 0.0:
+		var fill := smoothstep(0.92, 1.40, reveal_age)
+		backdrop = Color("#465459").lerp(backdrop, fill)
+		ambient = Color("#243038").lerp(ambient, fill)
+		key_tone = Color("#f7f7ff").lerp(key_tone, fill)
+		key_strength = maxf(RevealArt.mask_light(reveal_age), 0.48 * fill)
+		key_radii = Vector2(43, 46).lerp(Vector2(99, 82), fill)
+		wash = 0.18 * key_strength
+	elif open_weight > 0.0:
+		var buckle := run.phase == Run.Phase.SLEEVES
+		ambient = Color("#b9b2a6")
+		key_center = hands[run.active_side] if buckle else face
+		key_radii = Vector2(46, 39) if buckle else Vector2(52, 50)
+		key_tone = Color("#ffe0a2") if buckle else Color("#fff9ed")
+		beam = Color("#eec483") if buckle else Color("#d8d8bb")
+		source.x = lerpf(SIZE.x * 0.5, key_center.x, 0.58) - 21.0
+		key_strength = lerpf(0.68, 1.0, open_weight)
+		wash = 0.25 * key_strength
+	elif run.fighting() and run.action in [Run.Action.WINDUP, Run.Action.STRIKE, Run.Action.RECOVER]:
+		var sweep := run.attack == Run.Attack.SWEEP
+		var side := 0 if sweep else 1
+		var windup := Run.SWEEP_WINDUP if sweep else Run.PAPER_WINDUP
+		var linger := 1.0
+		if run.action == Run.Action.RECOVER:
+			linger = 1.0 - smoothstep(0.0, Run.RECOVER_TIME, run.time - run.action_at)
+		elif run.action == Run.Action.STRIKE:
+			linger = lerpf(1.0, 0.38, smoothstep(windup, windup + 0.27, attack_age))
+		key_strength = smoothstep(-0.02, windup * 0.47, attack_age) * linger
+		key_center = arms[side].origin.lerp(hands[side], 0.64)
+		key_radii = Vector2(127, 84) if sweep else Vector2(112, 79)
+		source = _stage_point(Vector2(259 if sweep else 986, 100))
+		beam = Color("#dca779")
+		key_tone = Color("#fff0d5")
+		ambient = ambient.lerp(Color("#777d83"), key_strength * 0.72)
+		wash = 0.26 * key_strength
+
+	RenderingServer.canvas_item_add_triangle_array(canvas.get_canvas_item(), stage_indices, stage_vertices,
+		PackedColorArray([backdrop]), stage_uv, PackedInt32Array(), PackedFloat32Array(), STAGE.get_rid())
+	if wash > 0.0:
+		var spread := 0.47 if open_weight > 0.0 else 0.68
+		_light_beam(source, key_center, key_radii.x * spread, Color(beam, wash))
+		_glow(key_center, key_radii * 1.26, Color(beam, wash * 0.84))
+		if stage_presence > 0.5 and run.fighting():
+			var landing := Vector2(key_center.x, ground_feet.y + 7)
+			_glow(landing, Vector2(key_radii.x * 1.14, 30), Color(beam, wash * 0.77))
+	for index in range(8):
+		var at := _stage_point(Vector2(284 + 97.0 * index, 123))
+		var lit := run.phase in [Run.Phase.REVEAL, Run.Phase.AWAIT_CHALLENGE, Run.Phase.READY, Run.Phase.MASK] and index % 3 == 0
+		var level := 1.0 if lit else 0.0
+		if reveal_age >= 0.0:
+			var lift := 0.98 + 0.025 * index
+			level *= smoothstep(lift, lift + 0.23, reveal_age)
+		var cord := 28.0 if index >= 2 and index <= 5 else 42.0
+		_lantern(at, 1.0, level, run.time, cord)
+
+func _light_beam(source: Vector2, target: Vector2, width: float, tone: Color) -> void:
+	var axis := source.direction_to(target).orthogonal()
+	var transparent := Color(tone, 0.0)
+	var core := Color(tone, tone.a * 0.43)
+	for side: float in [-1.0, 1.0]:
+		var edge := axis * side
+		var points := PackedVector2Array([source, source + edge * width * 0.13,
+			target + edge * width, target])
+		canvas.draw_polygon(points, PackedColorArray([core, transparent, transparent, tone]))
+
+func _key_at(at: Vector2) -> float:
+	var distance := ((at - key_center) / key_radii).length()
+	return key_strength * (1.0 - smoothstep(0.12, 1.0, distance))
+
+func _puppet_tone(at: Vector2) -> Color:
+	return ambient.lerp(key_tone, _key_at(at))
 
 func draw_boss(run: Run) -> void:
 	var fade := 1.0
@@ -318,12 +398,6 @@ func foreground(run: Run) -> void:
 	if hurt > 0.0:
 		_shards(view.to_screen(run.position) - Vector2(0, 7), 1.0 - hurt, Color("#ee9770"))
 	if reveal_age >= 0.0:
-		var dim := 0.61 * (1.0 - smoothstep(0.72, 1.34, reveal_age))
-		canvas.draw_rect(Rect2(Vector2.ZERO, SIZE), Color(Color("#0e171a"), dim))
-		var warm := RevealArt.mask_light(reveal_age)
-		if warm > 0.0:
-			_glow(face, Vector2(75, 62), Color(0.94, 0.61, 0.33, warm * 0.26))
-			_draw_mask(face, MASK_SIZE, head.get_rotation(), Color(1.0, 0.96, 0.87, warm))
 		RevealArt.curtain(canvas, reveal_age)
 		RevealArt.fingers(canvas, reveal_age)
 	else:
@@ -613,15 +687,17 @@ func _draw_reveal_arm(index: int, shoulder: Vector2, wrist: Vector2, resting: fl
 	var lower := RevealArt.down_normal(joint.direction_to(wrist))
 	for band: Dictionary in reveal_arm_bands[index]:
 		var mesh := PackedVector2Array()
+		var colors := PackedColorArray()
 		for point: Vector2 in band.profile:
 			var lengthwise := shoulder.lerp(joint, 2.0 * point.x) if point.x < 0.5 \
 				else joint.lerp(wrist, 2.0 * point.x - 1.0)
 			var across := upper.lerp(lower, smoothstep(0.25, 0.75, point.x)).normalized()
-			mesh.append(lengthwise + across * point.y * size_scale * 0.80)
+			var at := lengthwise + across * point.y * size_scale * 0.80
+			mesh.append(at)
+			colors.append(Color(_puppet_tone(at), fade))
 		RenderingServer.canvas_item_add_triangle_array(canvas.get_canvas_item(), band.triangles, mesh,
-			PackedColorArray([Color(1.0, 1.0, 1.0, fade)]), band.uv,
-			PackedInt32Array(), PackedFloat32Array(), PUPPET.get_rid())
-	RevealArt.draw_palm(canvas, index, joint, wrist, resting, fade)
+			colors, band.uv, PackedInt32Array(), PackedFloat32Array(), PUPPET.get_rid())
+	RevealArt.draw_palm(canvas, index, joint, wrist, resting, fade, _puppet_tone(wrist))
 
 func _draw_robe_mesh(mesh: RobeMesh, fade: float, lower: bool) -> void:
 	var points := PackedVector2Array()
@@ -636,7 +712,7 @@ func _draw_robe_mesh(mesh: RobeMesh, fade: float, lower: bool) -> void:
 			var row := index / ROBE_COLUMNS
 			at = (skirt * local).lerp(at, SKIRT_FOLLOW[row])
 		points.append(at)
-		colors.append(Color(1.0, 1.0, 1.0, fade * _visibility(at)))
+		colors.append(Color(_puppet_tone(at), fade * _visibility(at)))
 	RenderingServer.canvas_item_add_triangle_array(canvas.get_canvas_item(), mesh.indices, points,
 		colors, mesh.uv, PackedInt32Array(), PackedFloat32Array(), PUPPET.get_rid())
 
@@ -659,13 +735,15 @@ func _draw_robe(fade: float) -> void:
 	var vertices := clipped[0]
 	var inverse := puppet.affine_inverse()
 	var uv := PackedVector2Array()
+	var colors := PackedColorArray()
 	for point in vertices:
 		uv.append(((inverse * point) / ROBE_SCALE + ROBE_PIVOT) / PUPPET.get_size())
-	canvas.draw_polygon(vertices, PackedColorArray([Color(1, 1, 1, fade)]), uv, PUPPET)
+		colors.append(Color(_puppet_tone(point), fade))
+	canvas.draw_polygon(vertices, colors, uv, PUPPET)
 
 func _piece(source: Rect2, pivot: Vector2, scale: float, pose: Transform2D, fade: float) -> void:
 	var extent := Rect2((source.position - pivot) * scale, source.size * scale)
-	_draw_cutout(PUPPET, source, extent, pose, Color(1, 1, 1, fade))
+	_draw_cutout(PUPPET, source, extent, pose, Color(_puppet_tone(pose.origin), fade))
 
 func _visibility(at: Vector2) -> float:
 	return lerpf(0.21, 1.0, smoothstep(19.0, 65.0, at.distance_to(player_clearance)))
@@ -712,15 +790,19 @@ func _face(run: Run, fade: float) -> void:
 			_draw_flying_mask(run, elapsed)
 		if exposure > 0.0:
 			var cuff := hands[run.active_side]
-			_glow(cuff, Vector2(45, 37), Color(0.98, 0.59, 0.23, exposure * exposure * 0.60))
+			_glow(cuff, Vector2(35, 29), Color(0.98, 0.59, 0.23, exposure * 0.36))
+			var copper := Color("#77391e").lerp(Color("#cd8650"), exposure * 0.65)
 			_cuff_shape(cuff, Color(GOLD.lerp(WHITE, exposure * exposure), exposure),
-				Color("#76381f"), rim_width)
+				copper, rim_width)
 		return
 	var angle := head.get_rotation()
 	var extent := MASK_SIZE * lerpf(1.0, 1.12, bow)
 	if exposure > 0.0:
-		_glow(face, Vector2(53, 48), Color(0.96, 0.64, 0.32, exposure * exposure * 0.56))
-	_draw_mask(face, extent, angle, Color(1.0, 1.0, 1.0, fade))
+		_glow(face, Vector2(40, 37), Color(0.96, 0.72, 0.41, exposure * 0.28))
+	var face_tone := _puppet_tone(face)
+	if run.fighting() and run.action in [Run.Action.WINDUP, Run.Action.STRIKE]:
+		face_tone = face_tone.lerp(ambient, key_strength * 0.49)
+	_draw_mask(face, extent, angle, Color(face_tone.lerp(WHITE, exposure), fade))
 	if exposure > 0.0:
 		var rim := PackedVector2Array()
 		for point: Vector2 in MASK_EDGE:
@@ -830,7 +912,10 @@ func _sleeves(run: Run, fade: float) -> void:
 		var sign_x := -1.0 if side == 0 else 1.0
 		var pose := RevealArt.arm_weight(reveal_age) if reveal_age >= 0.0 else rail_hands
 		var angle := lerpf(cloth_angles[side], 0.42, pose)
-		sleeve_art.paint(_presentation_wrist(side), sign_x, angle, fade, run.sleeve_left(side), size_scale)
+		var wrist := _presentation_wrist(side)
+		var crease := wrist + SleeveArt.hem_offset(sign_x, angle) * size_scale * 0.42
+		sleeve_art.paint(wrist, sign_x, angle, fade, run.sleeve_left(side), size_scale,
+			_puppet_tone(crease), _key_at(crease))
 
 func _companions(run: Run) -> void:
 	var strike := 0.0
@@ -840,12 +925,12 @@ func _companions(run: Run) -> void:
 	traveler.rehearsal_wayfarer(paper_people.to_world(traveler_seat), 0.0, true, strike, 0.0, 1.0)
 	drummer.drummer(paper_people.to_world(drummer_seat), 0.0, strike, 0.0, -1.0, true)
 
-func _lantern(at: Vector2, scale: float, lit: bool, time: float, cord := 42.0) -> void:
+func _lantern(at: Vector2, scale: float, level: float, time: float, cord := 42.0) -> void:
 	var light := 0.96 + sin(time * 2.8 + at.x) * 0.04
-	if lit:
-		_glow(at, Vector2(77, 67) * scale, Color(1.0, 0.47, 0.15, light * 0.46))
-	var frame := Color("#ce7d36") if lit else Color("#67483d")
-	var shade := Color("#ffc55d") if lit else Color("#3d342c")
+	if level > 0.0:
+		_glow(at, Vector2(77, 67) * scale, Color(1.0, 0.47, 0.15, light * level * 0.46))
+	var frame := Color("#67483d").lerp(Color("#ce7d36"), level)
+	var shade := Color("#3d342c").lerp(Color("#ffc55d"), level)
 	canvas.draw_line(at - Vector2(0, cord) * scale, at - Vector2(0, 17) * scale, frame.darkened(0.28), 1.4, true)
 	canvas.draw_set_transform(at, 0.0, Vector2.ONE * scale)
 	canvas.draw_colored_polygon(PackedVector2Array([Vector2(-9, -17), Vector2(9, -17), Vector2(15, -10),
