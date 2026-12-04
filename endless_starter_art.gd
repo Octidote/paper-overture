@@ -59,11 +59,16 @@ func _draw_stage() -> void:
 		for y in [64.0, 698.0]:
 			_corner(Vector2(x, y))
 	draw_line(Vector2(383, 146), Vector2(383, 641), Color("#926d495e"), 1.5, true)
-	draw_line(Vector2(868, 210), Vector2(1127, 210), Color("#73735675"), 1.0, true)
-	draw_texture_rect_region(CHEST, Rect2(426, 493, 719, 126), Rect2(310, 260, 1090, 319), Color("#65736b"))
-	draw_rect(Rect2(426, 493, 719, 126), Color("#07151076"))
-	draw_line(Vector2(427, 493), Vector2(1143, 493), Color("#ab83555f"), 1.0, true)
-	draw_line(Vector2(427, 619), Vector2(1143, 619), Color("#ab83555f"), 1.0, true)
+	if _instrument != null:
+		draw_line(Vector2(868, 210), Vector2(1127, 210), Color("#73735675"), 1.0, true)
+		paint_preview_surface(self, Rect2(426, 493, 719, 126))
+
+static func paint_preview_surface(canvas: CanvasItem, area: Rect2) -> void:
+	canvas.draw_texture_rect_region(CHEST, area, Rect2(310, 260, 1090, 319), Color("#65736b"))
+	canvas.draw_rect(area, Color("#07151076"))
+	for y in [area.position.y, area.end.y]:
+		canvas.draw_line(Vector2(area.position.x + 1.0, y), Vector2(area.end.x - 2.0, y),
+			Color("#ab83555f"), 1.0, true)
 
 func _draw_drapes() -> void:
 	var texture_size := CURTAINS.get_size()

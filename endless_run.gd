@@ -1,5 +1,7 @@
 extends "res://stage_model.gd"
 
+const CustomSong = preload("res://custom_song.gd")
+
 const ForestView = preload("res://forest_projection.gd")
 const WORLD := Rect2(0, 0, 3600, 2600)
 const VIEW_SIZE := Vector2(1250, 780)
@@ -91,6 +93,8 @@ var pickup_range := 54.0
 var bell_charge := 0.0
 var bell_mark: BellMark
 var active_badger: PaperEnemy
+var custom_song: CustomSong.Track
+var song_time := 0.0
 var tide := -1
 var retreat_left := 0.0
 var retreat_protected := false
@@ -202,6 +206,35 @@ func _finish_upgrade() -> void:
 func cooldown(index: int) -> float:
 	return super.cooldown(index) * cooldown_scale
 
+func beat_duration() -> float:
+	return super.beat_duration() if custom_song == null else 60.0 / custom_song.bpm
+
+func rhythm_time(fraction := 0.0) -> float:
+	if custom_song == null:
+		return super.rhythm_time(fraction)
+	return phase + fraction - prepare_time() if state == State.PREPARE else song_time
+
+func beat_index(at: float) -> int:
+	if custom_song == null:
+		return super.beat_index(at)
+	if state == State.PREPARE:
+		return roundi((at - custom_song.beats[0]) / beat_duration())
+	return custom_song.nearest_beat(at)
+
+func beat_at(index: int) -> float:
+	if custom_song == null:
+		return super.beat_at(index)
+	if state == State.PREPARE:
+		return custom_song.beats[0] + index * beat_duration()
+	return custom_song.beat_at(index)
+
+func beat_ruler(at: float) -> float:
+	if custom_song == null:
+		return super.beat_ruler(at)
+	if state == State.PREPARE:
+		return fposmod((at - custom_song.beats[0]) / beat_duration() + 0.5, 1.0)
+	return custom_song.ruler(at)
+
 func cast(direction: Vector2, fraction := 0.0) -> Shot:
 	return cast_moving(direction, fraction, Vector2.ZERO)
 
@@ -238,10 +271,10 @@ func cast_moving(direction: Vector2, fraction: float, movement: Vector2) -> Shot
 				_guarded_monster = -1
 		2:
 			if branches[2] == 0 and shot.on_beat:
-				_ring_mark(phase + fraction)
+				_ring_mark(rhythm_time(fraction))
 				bell_mark = BellMark.new()
 				bell_mark.source = shot
-				bell_mark.beat_at = (last_good_beat + 1) * BEAT
+				bell_mark.beat_at = beat_at(last_good_beat + 1)
 				bell_mark.remaining = shot.rank
 			elif branches[2] == 1 and bell_charge >= WALK_CHARGE:
 				bell_charge = 0.0
@@ -259,14 +292,15 @@ func tick(dt: float, move := Vector2.ZERO) -> void:
 	time += dt
 	phase += dt
 	_walk(move, dt)
+	var preparation := prepare_time()
 	if state == State.PREPARE:
-		if phase < PREP:
+		if phase < preparation:
 			return
 		state = State.FIGHT
-	survival = maxf(0.0, phase - PREP)
+	survival = maxf(0.0, phase - preparation)
 	if survival >= _spawn_at:
 		_spawn_group()
-	_ring_mark(phase)
+	_ring_mark(rhythm_time())
 	_advance_shots(dt)
 	_finish_waves()
 	_move_monsters(dt, position)
@@ -496,7 +530,7 @@ func _ring_mark(at_phase: float) -> void:
 		shots.append(_secondary(source, source.origin, source.direction, source.range_px * 0.82, 0.65))
 		events.append({"kind": "echo", "position": source.origin})
 		bell_mark.remaining -= 1
-		bell_mark.beat_at += BEAT
+		bell_mark.beat_at = beat_at(beat_index(bell_mark.beat_at) + 1)
 		if bell_mark.remaining == 0:
 			bell_mark = null
 

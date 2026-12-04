@@ -513,7 +513,7 @@ func _draw_rush_warning(start: Vector2, finish: Vector2, until: float, half_widt
 func _draw_endless_mark() -> void:
 	var mark := endless.bell_mark
 	if mark != null:
-		var beat_nearby := 1.0 - clampf((mark.beat_at - endless.phase) / Model.BEAT, 0.0, 1.0)
+		var beat_nearby := 1.0 - clampf((mark.beat_at - endless.rhythm_time()) / endless.beat_duration(), 0.0, 1.0)
 		var strength := 0.35 + 0.63 * pow(beat_nearby, 3.0)
 		var center := mark.source.origin
 		var radius := mark.source.range_px * 0.82
@@ -621,7 +621,7 @@ func _draw_rehearsal_actor(actor: Dictionary) -> void:
 
 func _draw_play_prompt(center: Vector2) -> void:
 	if acting and model.state == Model.State.PREPARE and ui_font != null:
-		var left := maxi(1, ceili((Model.PREP - model.phase) / Model.BEAT))
+		var left := maxi(1, ceili((model.prepare_time() - model.phase) / model.beat_duration()))
 		var origin := center + Vector2(-23, 13)
 		draw_string(ui_font, origin + Vector2(1, 2), str(left), HORIZONTAL_ALIGNMENT_CENTER, 46, 41, Color("#172019"))
 		draw_string(ui_font, origin, str(left), HORIZONTAL_ALIGNMENT_CENTER, 46, 41, GOLD)
@@ -809,8 +809,10 @@ func _draw_player() -> void:
 	if boss == null:
 		_floor_arc(model.position, 20.0, 0, TAU, 0, Color(tint, 0.72), 1.5)
 	if acting:
-		var until := ceilf(beat_clock / Model.BEAT) * Model.BEAT - beat_clock
-		if Model.beat_near(beat_clock):
+		var beat := model.beat_index(beat_clock)
+		var next := model.beat_at(beat)
+		var until := (next if next >= beat_clock else model.beat_at(beat + 1)) - beat_clock
+		if model.beat_is_near(beat_clock):
 			_floor_arc(model.position, 27.0, 0, TAU, 0, GOLD, 2.2)
 		elif until < 0.24:
 			_floor_arc(model.position, 27.0 + until * 54.0, 0, TAU, 0, Color("#ecc08083"), 1.5)

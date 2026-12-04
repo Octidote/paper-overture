@@ -26,6 +26,10 @@ func _check_scene() -> void:
 		_fail("Tab did not reach the endless entry.")
 		return
 	_key(KEY_TAB)
+	if not _focus_is("自定义模式"):
+		_fail("Tab did not reach custom music mode.")
+		return
+	_key(KEY_TAB)
 	if not _focus_is("设置"):
 		_fail("Tab did not reach Settings.")
 		return

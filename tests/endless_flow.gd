@@ -53,6 +53,9 @@ func _verify() -> void:
 		"The starting run opens at the lantern town with one instrument")
 	_check(stage.transfer[0].disabled and not stage.transfer[1].disabled and stage.transfer[2].disabled,
 		"The fight HUD marks the unowned instruments")
+	_check(stage.endless_header.visible and not stage.wave_heading.visible
+		and stage.endless_area.text == "灯镇" and stage.endless_time.text == "00:00"
+		and stage.endless_stamina.text == "气力  5 / 5", "Endless starts with the dedicated status and five stamina")
 	var landscape := stage.arena._endless_map
 	for prop in landscape.props_in_view():
 		if prop.texture != MapArt.BUILDINGS:
@@ -66,9 +69,12 @@ func _verify() -> void:
 	await _frame("town")
 	stage._process(0.10)
 	stage._pause()
+	stage._process(0.0)
 	var stopped := run.phase
+	var paused_rail := stage.rail_phase
 	stage._process(3.0)
-	_check(run.phase == stopped and run.survival == 0.0, "Pause and count-in grant no survival time")
+	_check(run.phase == stopped and run.survival == 0.0 and stage.rail_phase == paused_rail,
+		"Pause freezes the displayed beat and does not grant survival time")
 	stage._pause()
 	for step in range(22):
 		stage._process(0.1)
@@ -98,10 +104,12 @@ func _verify() -> void:
 	stage._process(0.03)
 	var phase := run.phase
 	var survivor := run.monsters[0].position
+	var upgrade_rail := stage.rail_phase
 	_check(run.state == Model.State.CHOOSE and stage.cover.visible and run.experience == total_xp,
 		"Picking up enough experience opens the card chooser")
 	stage._process(0.9)
-	_check(run.phase == phase and run.monsters[0].position == survivor, "Upgrade choice freezes enemies and the beat")
+	_check(run.phase == phase and run.monsters[0].position == survivor and stage.rail_phase == upgrade_rail,
+		"Upgrade choice freezes enemies and the displayed beat")
 	await _frame("upgrade")
 	_key(KEY_2)
 	_check(stage._branch_picker == 1 and run.experience == total_xp and run.level == 1, "Looking at a branch spends nothing")
@@ -148,15 +156,19 @@ func _verify() -> void:
 	if capture:
 		await _capture_map_pressure(stage, run)
 	stage._lose_focus()
+	stage._process(0.0)
 	var survival := run.survival
+	var unfocused_rail := stage.rail_phase
 	stage._process(1.0)
-	_check(stage.paused and run.survival == survival, "Focus loss stops the survival timer")
+	_check(stage.paused and run.survival == survival and stage.rail_phase == unfocused_rail,
+		"Focus loss stops the survival timer and displayed beat")
 	stage._pause()
 	run.stamina = 2
 	run.spawn(run.position, 0)
 	run.spawn(run.position, 0)
 	stage._process(0.025)
-	_check(run.stamina == 1, "Simultaneous contact costs one stamina")
+	_check(run.stamina == 1 and stage.endless_stamina.text == "气力  1 / 5",
+		"Simultaneous contact costs one stamina and updates the status")
 	var safe_until := run.safe_until
 	run.spawn(run.position, 0)
 	stage._process(0.1)
@@ -165,9 +177,19 @@ func _verify() -> void:
 	run.spawn(run.position, 0)
 	stage._process(0.025)
 	_check(run.state == Model.State.LOST and stage.cover.visible and stage.best_endless_clears == run.clears, "The final hit opens and saves the result")
+	var replay := _button(stage.cover_copy, "再来一局")
+	_check(replay != null and replay.is_visible_in_tree() and not replay.disabled
+		and not stage.endless_header.visible and not stage.transfer[1].visible,
+		"The result immediately offers replay and clears the combat display")
+	var final_phase := run.phase
+	var final_position := run.position
+	var final_camera := stage.arena.projection.to_screen(final_position)
+	stage._process(0.4)
+	_check(run.phase == final_phase and run.position == final_position
+		and stage.arena.projection.to_screen(final_position) == final_camera, "The result holds the final battlefield frame")
 	await _frame("result")
 	var best := stage.best_survival
-	_click(_button(stage.cover_copy, "再来一局"))
+	_click(replay)
 	_check(stage._choosing_starter and stage.endless == null and stage._starter_index == 1,
 		"Replay remembers the starting instrument, even after equipping another during the run")
 	_key(KEY_1)
@@ -181,6 +203,8 @@ func _verify() -> void:
 	_check(reopened.best_survival == best and best > 0 and reopened.best_endless_clears == run.clears,
 		"The same best run is loaded after recreating the title")
 	await _verify_upgrade_cards(reopened)
+	await _verify_hud_beat(reopened)
+	await _verify_result_keyboard(reopened)
 	reopened.free()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	if failures == 0:
@@ -234,6 +258,42 @@ func _verify_upgrade_cards(stage: Stage) -> void:
 	_key(KEY_F)
 	_check(run.state == Model.State.FIGHT and is_equal_approx(run.damage_scale, 1.10),
 		"The first universal card remains selectable on the instrument shortcut")
+
+func _verify_hud_beat(stage: Stage) -> void:
+	var run := stage.endless
+	for beat in range(1, 4):
+		run.time += Model.BEAT
+		run.phase = Model.PREP + Model.BEAT * beat
+		stage._reset_clock()
+		_click_at(Vector2(140, 40))
+		stage._process(0.0)
+		var expected := "合奏！" if beat == 3 else "踩准"
+		_check(stage.endless_feedback.text == expected, "Mouse input passes through the status sign and shows the timed cue")
+	_check(stage.muted and run.notes == 3 and run.ensembles == 1, "A muted run can still trigger the three-beat ensemble")
+	await _frame("ensemble-hud")
+	stage._open_story()
+	_check(not stage.endless_header.visible, "The endless header disappears when entering story mode")
+
+func _verify_result_keyboard(stage: Stage) -> void:
+	stage._open_endless_picker()
+	stage._new_round(1)
+	var run := stage.endless
+	run.begin(false)
+	run.stamina = 0
+	run.survival = 12.3
+	run.clears = 8
+	run.state = Model.State.LOST
+	stage._arena_state_changed()
+	stage._update_hud()
+	await process_frame
+	var replay := _button(stage.cover_copy, "再来一局")
+	var back := _button(stage.cover_copy, "返回主菜单")
+	_check(replay != null and replay.has_focus(), "Keyboard focus begins on replay")
+	_key(KEY_TAB)
+	_check(back != null and back.has_focus(), "Tab reaches the return action on the result sheet")
+	_key(KEY_ENTER)
+	_check(stage.endless == null and stage.model.state == Model.State.READY,
+		"Keyboard confirmation returns to the main menu")
 
 func _show_upgrade(stage: Stage) -> void:
 	stage.endless.experience = stage.endless.needed()

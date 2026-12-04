@@ -297,6 +297,11 @@ func _capture() -> void:
 	stage._process(0.0)
 	_check(stage.impact_audio._threat.stream == Audio.THREAT_CUES["endless_charge_warn"], "Charge warning selects its own sound")
 	await _frame("mixed")
+	run.stamina = 1
+	stage._update_hud()
+	await _frame("one-stamina")
+	run.stamina = Run.MAX_STAMINA
+	stage._update_hud()
 	stage._process(0.10)
 	stage._process(0.10)
 	_check(stage.impact_audio._break.stream == Audio.BREAK_CUES["endless_lantern_burst"], "The lantern burst selects the prominent impact sound")

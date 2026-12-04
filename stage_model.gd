@@ -117,8 +117,29 @@ func _init(story_combat := false) -> void:
 static func beat_near(value: float) -> bool:
 	return absf(value - roundf(value / BEAT) * BEAT) <= WINDOW + 0.000001
 
+func beat_duration() -> float:
+	return BEAT
+
+func prepare_time() -> float:
+	return 4.0 * beat_duration()
+
+func rhythm_time(fraction := 0.0) -> float:
+	return phase + fraction
+
+func beat_index(at: float) -> int:
+	return roundi(at / BEAT)
+
+func beat_at(index: int) -> float:
+	return index * BEAT
+
+func beat_is_near(at: float) -> bool:
+	return absf(at - beat_at(beat_index(at))) <= WINDOW + 0.000001
+
+func beat_ruler(at: float) -> float:
+	return fposmod(at / BEAT + 0.5, 1.0)
+
 func begin(count_in := true) -> void:
-	phase = 0.0 if count_in else PREP
+	phase = 0.0 if count_in else prepare_time()
 	_spawn_index = 0
 	combo = 0
 	last_good_beat = -1
@@ -211,12 +232,13 @@ func cast(direction: Vector2, fraction := 0.0) -> Shot:
 func _timed_shot(direction: Vector2, stamp: float, fraction: float) -> Shot:
 	if direction.length_squared() > 0.01:
 		aim = direction.normalized()
-	var beat_index := roundi((phase + fraction) / BEAT)
-	var hit_beat := beat_near(phase + fraction) and beat_index != last_good_beat
+	var rhythm := rhythm_time(fraction)
+	var index := beat_index(rhythm)
+	var hit_beat := absf(rhythm - beat_at(index)) <= WINDOW + 0.000001 and index != last_good_beat
 	var ensemble := false
 	notes += 1
 	if hit_beat:
-		last_good_beat = beat_index
+		last_good_beat = index
 		clean_notes += 1
 		combo += 1
 		if combo == 3:
